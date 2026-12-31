@@ -1,0 +1,261 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isStoreMasterOwner(storeId) {
+      return get(/databases/$(database)/documents/stores/$(storeId)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidStore(data) {
+      return data.keys().hasAll([
+          'ownerId', 'storeName', 'address', 'phone',
+          'receiptFooter', 'autoPrint', 'seeded', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'storeName', 'address', 'phone',
+          'receiptFooter', 'autoPrint', 'seeded',
+          'bankBin', 'bankName', 'bankAccount', 'bankAccountName', 'customQrText',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 100
+        && data.address is string && data.address.size() <= 200
+        && data.phone is string && data.phone.size() <= 30
+        && data.receiptFooter is string && data.receiptFooter.size() <= 200
+        && data.autoPrint is bool
+        && data.seeded is bool
+        && (!('bankBin' in data) || (data.bankBin is string && data.bankBin.size() <= 20))
+        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 80))
+        && (!('bankAccount' in data) || (data.bankAccount is string && data.bankAccount.size() <= 40))
+        && (!('bankAccountName' in data) || (data.bankAccountName is string && data.bankAccountName.size() <= 100))
+        && (!('customQrText' in data) || (data.customQrText is string && data.customQrText.size() <= 512))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'ownerId', 'barcode', 'name', 'category', 'unit',
+          'costPrice', 'sellPrice', 'stock', 'minStock', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'barcode', 'name', 'category', 'unit',
+          'packUnit', 'unitsPerPack', 'packSellPrice',
+          'promoType', 'promoPrice', 'promoBuyQty', 'promoGiftQty', 'promoLabel',
+          'costPrice', 'sellPrice', 'stock', 'minStock', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.barcode is string && data.barcode.size() >= 1 && data.barcode.size() <= 64
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && (!('packUnit' in data) || (data.packUnit is string && data.packUnit.size() <= 30))
+        && (!('unitsPerPack' in data) || (data.unitsPerPack is number && data.unitsPerPack >= 1 && data.unitsPerPack <= 10000))
+        && (!('packSellPrice' in data) || (data.packSellPrice is number && data.packSellPrice >= 0 && data.packSellPrice <= 1000000000))
+        && (!('promoType' in data) || data.promoType in ['none', 'free', 'discount_price', 'buy_x_get_y'])
+        && (!('promoPrice' in data) || (data.promoPrice is number && data.promoPrice >= 0 && data.promoPrice <= 1000000000))
+        && (!('promoBuyQty' in data) || (data.promoBuyQty is number && data.promoBuyQty >= 1 && data.promoBuyQty <= 10000))
+        && (!('promoGiftQty' in data) || (data.promoGiftQty is number && data.promoGiftQty >= 0 && data.promoGiftQty <= 10000))
+        && (!('promoLabel' in data) || (data.promoLabel is string && data.promoLabel.size() <= 80))
+        && data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 1000000000
+        && data.sellPrice is number && data.sellPrice >= 0 && data.sellPrice <= 1000000000
+        && data.stock is number && data.stock >= 0 && data.stock <= 10000000
+        && data.minStock is number && data.minStock >= 0 && data.minStock <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'ownerId', 'invoiceCode', 'cashierName', 'paymentMethod',
+          'subtotal', 'discount', 'total', 'profit', 'amountPaid',
+          'changeDue', 'itemCount', 'items', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'invoiceCode', 'cashierName', 'paymentMethod',
+          'subtotal', 'discount', 'total', 'profit', 'amountPaid',
+          'changeDue', 'itemCount', 'promoCount', 'items', 'createdAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.invoiceCode is string && data.invoiceCode.size() >= 1 && data.invoiceCode.size() <= 40
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 80
+        && data.paymentMethod in ['cash', 'transfer']
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000
+        && data.discount is number && data.discount >= 0 && data.discount <= 1000000000
+        && data.total is number && data.total >= 0 && data.total <= 1000000000
+        && data.profit is number && data.profit >= -1000000000 && data.profit <= 1000000000
+        && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000
+        && data.changeDue is number && data.changeDue >= 0 && data.changeDue <= 1000000000
+        && data.itemCount is number && data.itemCount >= 1 && data.itemCount <= 100000
+        && (!('promoCount' in data) || (data.promoCount is number && data.promoCount >= 0 && data.promoCount <= 100000))
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 50 && data.items[0] is map
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStockMovement(data) {
+      return data.keys().hasAll([
+          'ownerId', 'productId', 'productName', 'type',
+          'quantityDelta', 'stockAfter', 'note', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'productId', 'productName', 'type',
+          'quantityDelta', 'stockAfter', 'note', 'createdAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.productId is string && isValidId(data.productId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120
+        && data.type in ['import', 'sale', 'adjust']
+        && data.quantityDelta is number && data.quantityDelta >= -10000000 && data.quantityDelta <= 10000000
+        && data.stockAfter is number && data.stockAfter >= 0 && data.stockAfter <= 10000000
+        && data.note is string && data.note.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /stores/{storeId} {
+      allow get: if isVerifiedUser() && isValidId(storeId) && request.auth.uid == storeId;
+      allow list: if isVerifiedUser() && request.auth.uid == storeId && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(storeId)
+        && request.auth.uid == storeId
+        && isValidStore(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(storeId)
+        && request.auth.uid == storeId
+        && isValidStore(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'storeName', 'address', 'phone', 'receiptFooter', 'autoPrint',
+            'bankBin', 'bankName', 'bankAccount', 'bankAccountName', 'customQrText', 'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt'])
+        );
+
+      allow delete: if false;
+
+      match /products/{productId} {
+        allow get: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(productId)
+          && request.auth.uid == storeId
+          && isStoreMasterOwner(storeId);
+
+        allow list: if isVerifiedUser()
+          && request.auth.uid == storeId
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(productId)
+          && request.auth.uid == storeId
+          && isValidProduct(incoming())
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreMasterOwner(storeId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(productId)
+          && request.auth.uid == storeId
+          && isValidProduct(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'barcode', 'name', 'category', 'unit',
+              'packUnit', 'unitsPerPack', 'packSellPrice',
+              'promoType', 'promoPrice', 'promoBuyQty', 'promoGiftQty', 'promoLabel',
+              'costPrice', 'sellPrice', 'stock', 'minStock', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+          )
+          && isStoreMasterOwner(storeId);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(productId)
+          && request.auth.uid == storeId
+          && existing().ownerId == request.auth.uid
+          && isStoreMasterOwner(storeId);
+      }
+
+      match /invoices/{invoiceId} {
+        allow get: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(invoiceId)
+          && request.auth.uid == storeId
+          && isStoreMasterOwner(storeId);
+
+        allow list: if isVerifiedUser()
+          && request.auth.uid == storeId
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(invoiceId)
+          && request.auth.uid == storeId
+          && isValidInvoice(incoming())
+          && incoming().createdAt == request.time
+          && isStoreMasterOwner(storeId);
+
+        allow update, delete: if false;
+      }
+
+      match /stockMovements/{movementId} {
+        allow get: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(movementId)
+          && request.auth.uid == storeId
+          && isStoreMasterOwner(storeId);
+
+        allow list: if isVerifiedUser()
+          && request.auth.uid == storeId
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(movementId)
+          && request.auth.uid == storeId
+          && isValidStockMovement(incoming())
+          && incoming().createdAt == request.time
+          && isStoreMasterOwner(storeId);
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

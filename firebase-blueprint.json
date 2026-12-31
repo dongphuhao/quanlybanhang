@@ -1,0 +1,370 @@
+{
+  "entities": {
+    "Store": {
+      "title": "Store",
+      "description": "Grocery store configuration, receipt header settings, and bank VietQR payout details owned by a single merchant.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the store owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storeName": {
+          "type": "string",
+          "description": "Display name printed on receipts and sidebar.",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "address": {
+          "type": "string",
+          "description": "Store street address printed on receipts.",
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "description": "Store contact phone number printed on receipts.",
+          "maxLength": 30
+        },
+        "receiptFooter": {
+          "type": "string",
+          "description": "Thank-you note printed at the bottom of receipts.",
+          "maxLength": 200
+        },
+        "autoPrint": {
+          "type": "boolean",
+          "description": "Whether checkout automatically triggers thermal receipt printing."
+        },
+        "seeded": {
+          "type": "boolean",
+          "description": "Sentinel flag indicating whether sample grocery items were seeded."
+        },
+        "bankBin": {
+          "type": "string",
+          "description": "6-digit NAPAS bank BIN for VietQR generation.",
+          "maxLength": 20
+        },
+        "bankName": {
+          "type": "string",
+          "description": "Short bank name displayed on checkout and receipts.",
+          "maxLength": 80
+        },
+        "bankAccount": {
+          "type": "string",
+          "description": "Bank account number for transfers.",
+          "maxLength": 40
+        },
+        "bankAccountName": {
+          "type": "string",
+          "description": "Beneficiary account holder name.",
+          "maxLength": 100
+        },
+        "customQrText": {
+          "type": "string",
+          "description": "Optional custom static QR payload string.",
+          "maxLength": 512
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the store profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the store profile was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "storeName",
+        "address",
+        "phone",
+        "receiptFooter",
+        "autoPrint",
+        "seeded",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Grocery inventory SKU supporting base unit, box/case conversion, original list price, and inventory-configured promotions.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner UID matching parent store.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "barcode": {
+          "type": "string",
+          "description": "EAN-13, UPC, or internal SKU code.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "description": "Vietnamese grocery product name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Grocery category.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "unit": {
+          "type": "string",
+          "description": "Base retail unit of measure (e.g. Chai, Lon, Gói).",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "packUnit": {
+          "type": "string",
+          "description": "Optional wholesale/box unit name (e.g. Thùng, Lốc).",
+          "maxLength": 30
+        },
+        "unitsPerPack": {
+          "type": "number",
+          "description": "Number of base units contained in one box/pack."
+        },
+        "packSellPrice": {
+          "type": "number",
+          "description": "Retail selling price per box/pack in VND."
+        },
+        "costPrice": {
+          "type": "number",
+          "description": "Import cost price per base unit in VND."
+        },
+        "sellPrice": {
+          "type": "number",
+          "description": "Original retail list price per base unit in VND."
+        },
+        "promoType": {
+          "type": "string",
+          "enum": ["none", "free", "discount_price", "buy_x_get_y"],
+          "description": "Promotion program configured in inventory."
+        },
+        "promoPrice": {
+          "type": "number",
+          "description": "Promotional selling price per base unit when promoType is discount_price."
+        },
+        "promoBuyQty": {
+          "type": "number",
+          "description": "Minimum purchase quantity X in buy_x_get_y promotion."
+        },
+        "promoGiftQty": {
+          "type": "number",
+          "description": "Free gift quantity Y in buy_x_get_y promotion."
+        },
+        "promoLabel": {
+          "type": "string",
+          "description": "Promotion program name printed on POS and receipts.",
+          "maxLength": 80
+        },
+        "stock": {
+          "type": "number",
+          "description": "Current inventory count in base units."
+        },
+        "minStock": {
+          "type": "number",
+          "description": "Low-stock alert threshold in base units."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "barcode",
+        "name",
+        "category",
+        "unit",
+        "costPrice",
+        "sellPrice",
+        "stock",
+        "minStock",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Completed POS sales receipt with itemized cart snapshot, multi-unit/promo breakdown, and payment details.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner UID matching parent store.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invoiceCode": {
+          "type": "string",
+          "description": "Human-readable invoice code (e.g. HD261217-001).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "cashierName": {
+          "type": "string",
+          "description": "Cashier display name.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "transfer"],
+          "description": "Payment method used at checkout."
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Sum of line items before discount."
+        },
+        "discount": {
+          "type": "number",
+          "description": "Discount amount in VND."
+        },
+        "total": {
+          "type": "number",
+          "description": "Final net total in VND."
+        },
+        "profit": {
+          "type": "number",
+          "description": "Estimated gross profit in VND."
+        },
+        "amountPaid": {
+          "type": "number",
+          "description": "Cash or transfer amount tendered by customer."
+        },
+        "changeDue": {
+          "type": "number",
+          "description": "Change returned to customer in VND."
+        },
+        "itemCount": {
+          "type": "number",
+          "description": "Total quantity of units sold on this receipt."
+        },
+        "promoCount": {
+          "type": "number",
+          "description": "Count of promotional / free items included."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1-50) of line item snapshots."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Checkout server timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "invoiceCode",
+        "cashierName",
+        "paymentMethod",
+        "subtotal",
+        "discount",
+        "total",
+        "profit",
+        "amountPaid",
+        "changeDue",
+        "itemCount",
+        "items",
+        "createdAt"
+      ]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable inventory ledger entry recording stock imports, POS sales, and adjustments.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner UID matching parent store.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productId": {
+          "type": "string",
+          "description": "ID of the affected product document.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "productName": {
+          "type": "string",
+          "description": "Snapshot name of the affected product.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "type": {
+          "type": "string",
+          "enum": ["import", "sale", "adjust"],
+          "description": "Stock movement classification."
+        },
+        "quantityDelta": {
+          "type": "number",
+          "description": "Signed quantity change (+ for import, - for sale)."
+        },
+        "stockAfter": {
+          "type": "number",
+          "description": "Resulting stock count after movement."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional supplier or invoice reference note.",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the stock movement."
+        }
+      },
+      "required": [
+        "ownerId",
+        "productId",
+        "productName",
+        "type",
+        "quantityDelta",
+        "stockAfter",
+        "note",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Merchant store configuration document keyed by owner UID."
+    },
+    "/stores/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store product catalog and real-time stock quantities."
+    },
+    "/stores/{storeId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Immutable POS sales receipts."
+    },
+    "/stores/{storeId}/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Immutable inventory import, sale, and adjustment audit log."
+    }
+  }
+}

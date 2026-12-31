@@ -1,0 +1,6 @@
+{
+  "name": "Sổ Tạp Hóa — Phần Mềm Bán Hàng & Quản Lý Kho",
+  "description": "Phần mềm bán hàng tạp hóa POS tính tiền nhanh, quản lý tồn kho và in hóa đơn nhiệt tự động.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
