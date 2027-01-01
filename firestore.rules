@@ -67,6 +67,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'ownerId', 'barcode', 'name', 'category', 'unit',
           'packUnit', 'unitsPerPack', 'packSellPrice',
+          'extraBarcodes', 'extraUnits',
           'promoType', 'promoPrice', 'promoBuyQty', 'promoGiftQty', 'promoLabel',
           'costPrice', 'sellPrice', 'stock', 'minStock', 'createdAt', 'updatedAt'
         ])
@@ -78,6 +79,28 @@ service cloud.firestore {
         && (!('packUnit' in data) || (data.packUnit is string && data.packUnit.size() <= 30))
         && (!('unitsPerPack' in data) || (data.unitsPerPack is number && data.unitsPerPack >= 1 && data.unitsPerPack <= 10000))
         && (!('packSellPrice' in data) || (data.packSellPrice is number && data.packSellPrice >= 0 && data.packSellPrice <= 1000000000))
+        && (!('extraBarcodes' in data) || (
+          data.extraBarcodes is list
+          && data.extraBarcodes.size() <= 15
+          && (data.extraBarcodes.size() == 0 || (
+            data.extraBarcodes[0] is string
+            && data.extraBarcodes[0].size() >= 1
+            && data.extraBarcodes[0].size() <= 64
+          ))
+        ))
+        && (!('extraUnits' in data) || (
+          data.extraUnits is list
+          && data.extraUnits.size() <= 10
+          && (data.extraUnits.size() == 0 || (
+            data.extraUnits[0] is map
+            && data.extraUnits[0].keys().hasAll(['barcode', 'unit', 'conversion', 'sellPrice'])
+            && data.extraUnits[0].keys().hasOnly(['barcode', 'unit', 'conversion', 'sellPrice'])
+            && data.extraUnits[0].barcode is string && data.extraUnits[0].barcode.size() <= 64
+            && data.extraUnits[0].unit is string && data.extraUnits[0].unit.size() >= 1 && data.extraUnits[0].unit.size() <= 30
+            && data.extraUnits[0].conversion is number && data.extraUnits[0].conversion >= 1 && data.extraUnits[0].conversion <= 10000
+            && data.extraUnits[0].sellPrice is number && data.extraUnits[0].sellPrice >= 0 && data.extraUnits[0].sellPrice <= 1000000000
+          ))
+        ))
         && (!('promoType' in data) || data.promoType in ['none', 'free', 'discount_price', 'buy_x_get_y'])
         && (!('promoPrice' in data) || (data.promoPrice is number && data.promoPrice >= 0 && data.promoPrice <= 1000000000))
         && (!('promoBuyQty' in data) || (data.promoBuyQty is number && data.promoBuyQty >= 1 && data.promoBuyQty <= 10000))
@@ -198,6 +221,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'barcode', 'name', 'category', 'unit',
               'packUnit', 'unitsPerPack', 'packSellPrice',
+              'extraBarcodes', 'extraUnits',
               'promoType', 'promoPrice', 'promoBuyQty', 'promoGiftQty', 'promoLabel',
               'costPrice', 'sellPrice', 'stock', 'minStock', 'updatedAt'
             ])

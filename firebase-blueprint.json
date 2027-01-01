@@ -138,6 +138,14 @@
           "type": "number",
           "description": "Retail selling price per box/pack in VND."
         },
+        "extraBarcodes": {
+          "type": "array",
+          "description": "Bounded list (max 15) of additional alternate barcodes for the base retail unit."
+        },
+        "extraUnits": {
+          "type": "array",
+          "description": "Bounded list (max 10) of packaging units (e.g. Vỉ, Lốc, Thùng), each with its own barcode, unit name, conversion factor, and sell price."
+        },
         "costPrice": {
           "type": "number",
           "description": "Import cost price per base unit in VND."

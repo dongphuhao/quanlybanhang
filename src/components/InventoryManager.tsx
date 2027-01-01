@@ -26,6 +26,7 @@ import {
   FIELD_LIMITS,
   Product,
   PRODUCT_CATEGORIES,
+  ProductUnitOption,
   PromoType,
   StockMovement,
 } from '../types';
@@ -43,6 +44,15 @@ import {
   formatVND,
   normalizeSearchText,
 } from '../utils/format';
+import {
+  deriveLegacyPackFields,
+  getAllProductBarcodes,
+  getInitialExtraUnitsForForm,
+  getProductUnits,
+  matchesProductSearch,
+  sanitizeExtraBarcodes,
+  sanitizeExtraUnits,
+} from '../utils/productUnits';
 import { CameraScannerModal } from './CameraScannerModal';
 import {
   LabelPrintItem,
@@ -77,8 +87,8 @@ export function InventoryManager({
   const [categoryFilter, setCategoryFilter] = useState('Tất cả');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
 
-  // Camera scanner mode for inventory ('search' | 'form' | null)
-  const [cameraMode, setCameraMode] = useState<'search' | 'form' | null>(null);
+  // Camera scanner mode for inventory ('search' | 'form' | 'unit:<idx>' | null)
+  const [cameraMode, setCameraMode] = useState<string | null>(null);
 
   // Label printing selection & modal
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -90,12 +100,11 @@ export function InventoryManager({
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [showProductModal, setShowProductModal] = useState(false);
   const [formBarcode, setFormBarcode] = useState('');
+  const [formExtraBarcodes, setFormExtraBarcodes] = useState('');
   const [formName, setFormName] = useState('');
   const [formCategory, setFormCategory] = useState<string>(PRODUCT_CATEGORIES[0]);
-  const [formUnit, setFormUnit] = useState('Gói');
-  const [formPackUnit, setFormPackUnit] = useState('Thùng');
-  const [formUnitsPerPack, setFormUnitsPerPack] = useState('1');
-  const [formPackSellPrice, setFormPackSellPrice] = useState('');
+  const [formUnit, setFormUnit] = useState('Hộp');
+  const [formExtraUnits, setFormExtraUnits] = useState<ProductUnitOption[]>([]);
   const [formCostPrice, setFormCostPrice] = useState('');
   const [formSellPrice, setFormSellPrice] = useState('');
   const [formPromoType, setFormPromoType] = useState<PromoType>('none');
@@ -105,11 +114,12 @@ export function InventoryManager({
   const [formPromoLabel, setFormPromoLabel] = useState('');
   const [formStock, setFormStock] = useState('');
   const [formMinStock, setFormMinStock] = useState('5');
+  const [formError, setFormError] = useState<string | null>(null);
   const [savingProduct, setSavingProduct] = useState(false);
 
   // Stock import modal
   const [importTarget, setImportTarget] = useState<Product | null>(null);
-  const [importByPack, setImportByPack] = useState(false);
+  const [importUnitKey, setImportUnitKey] = useState<string>('base');
   const [importQty, setImportQty] = useState('10');
   const [importNote, setImportNote] = useState('');
   const [importing, setImporting] = useState(false);
@@ -169,10 +179,7 @@ export function InventoryManager({
       if (stockFilter === 'in_stock' && p.stock <= p.minStock) return false;
 
       if (!q) return true;
-      return (
-        normalizeSearchText(p.name).includes(q) ||
-        p.barcode.toLowerCase().includes(q)
-      );
+      return matchesProductSearch(p, q);
     });
   }, [products, searchQuery, categoryFilter, stockFilter]);
 
@@ -197,12 +204,11 @@ export function InventoryManager({
   const openCreateModal = () => {
     setEditingProduct(null);
     setFormBarcode(`SP${String(Date.now()).slice(-6)}`);
+    setFormExtraBarcodes('');
     setFormName('');
     setFormCategory(PRODUCT_CATEGORIES[0]);
-    setFormUnit('Gói');
-    setFormPackUnit('Thùng');
-    setFormUnitsPerPack('1');
-    setFormPackSellPrice('');
+    setFormUnit('Hộp');
+    setFormExtraUnits([]);
     setFormCostPrice('');
     setFormSellPrice('');
     setFormPromoType('none');
@@ -212,20 +218,18 @@ export function InventoryManager({
     setFormPromoLabel('');
     setFormStock('0');
     setFormMinStock('5');
+    setFormError(null);
     setShowProductModal(true);
   };
 
   const openEditModal = (product: Product) => {
     setEditingProduct(product);
     setFormBarcode(product.barcode);
+    setFormExtraBarcodes((product.extraBarcodes ?? []).join(', '));
     setFormName(product.name);
     setFormCategory(product.category);
     setFormUnit(product.unit);
-    setFormPackUnit(product.packUnit ?? '');
-    setFormUnitsPerPack(String(product.unitsPerPack ?? 1));
-    setFormPackSellPrice(
-      product.packSellPrice !== undefined ? String(product.packSellPrice) : ''
-    );
+    setFormExtraUnits(getInitialExtraUnitsForForm(product));
     setFormCostPrice(String(product.costPrice));
     setFormSellPrice(String(product.sellPrice));
     setFormPromoType(product.promoType ?? 'none');
@@ -239,24 +243,86 @@ export function InventoryManager({
     setFormPromoLabel(product.promoLabel ?? '');
     setFormStock(String(product.stock));
     setFormMinStock(String(product.minStock));
+    setFormError(null);
     setShowProductModal(true);
+  };
+
+  const addExtraUnitRow = (preset?: Partial<ProductUnitOption>) => {
+    if (formExtraUnits.length >= FIELD_LIMITS.EXTRA_UNITS_MAX) return;
+    const basePrice = Number(formSellPrice) || 0;
+    const conv = preset?.conversion ?? 4;
+    setFormExtraUnits((prev) => [
+      ...prev,
+      {
+        barcode: preset?.barcode ?? '',
+        unit: preset?.unit ?? (prev.length === 0 ? 'Vỉ' : 'Thùng'),
+        conversion: conv,
+        sellPrice: preset?.sellPrice ?? (basePrice > 0 ? basePrice * conv : 0),
+      },
+    ]);
+  };
+
+  const updateExtraUnitRow = (
+    index: number,
+    patch: Partial<ProductUnitOption>
+  ) => {
+    setFormExtraUnits((prev) =>
+      prev.map((row, i) => (i === index ? { ...row, ...patch } : row))
+    );
+  };
+
+  const removeExtraUnitRow = (index: number) => {
+    setFormExtraUnits((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingProduct) return;
+    setFormError(null);
 
     const barcode = clampText(formBarcode, FIELD_LIMITS.BARCODE_MAX);
     const name = clampText(formName, FIELD_LIMITS.PRODUCT_NAME_MAX);
     const category = clampText(formCategory || 'Khác', FIELD_LIMITS.CATEGORY_MAX);
     const unit = clampText(formUnit || 'Cái', FIELD_LIMITS.UNIT_MAX);
-    const unitsPerPack = clampNumber(Number(formUnitsPerPack) || 1, 1, 10000);
-    const packUnit =
-      unitsPerPack > 1
-        ? clampText(formPackUnit || 'Thùng', FIELD_LIMITS.UNIT_MAX)
-        : '';
     const costPrice = clampNumber(Number(formCostPrice) || 0, 0, 1_000_000_000);
     const sellPrice = clampNumber(Number(formSellPrice) || 0, 0, 1_000_000_000);
+
+    const extraBarcodes = sanitizeExtraBarcodes(formExtraBarcodes).filter(
+      (c) => c.toLowerCase() !== barcode.toLowerCase()
+    );
+    const extraUnits = sanitizeExtraUnits(formExtraUnits, sellPrice);
+    const legacyPack = deriveLegacyPackFields(extraUnits);
+
+    // Check duplicate barcode inside the same product's unit list
+    const unitCodesSeen = new Set<string>([barcode.toLowerCase()]);
+    extraBarcodes.forEach((c) => unitCodesSeen.add(c.toLowerCase()));
+    for (const u of extraUnits) {
+      if (!u.barcode) continue;
+      const k = u.barcode.toLowerCase();
+      if (unitCodesSeen.has(k)) {
+        setFormError(
+          `Mã vạch "${u.barcode}" bị trùng lặp trong cùng sản phẩm (đã dùng cho đơn vị khác).`
+        );
+        return;
+      }
+      unitCodesSeen.add(k);
+    }
+
+    // Warn/prevent colliding with another existing product's barcode
+    for (const other of products) {
+      if (editingProduct && other.id === editingProduct.id) continue;
+      const otherCodes = getAllProductBarcodes(other).map((c) =>
+        c.toLowerCase()
+      );
+      const conflict = [...unitCodesSeen].find((c) => otherCodes.includes(c));
+      if (conflict) {
+        setFormError(
+          `Mã vạch "${conflict}" đã được gán cho sản phẩm "${other.name}". Vui lòng kiểm tra lại.`
+        );
+        return;
+      }
+    }
+
     const promoType: PromoType = formPromoType;
     const promoPrice =
       promoType === 'discount_price'
@@ -275,14 +341,6 @@ export function InventoryManager({
         ? clampText(formPromoLabel, FIELD_LIMITS.PROMO_LABEL_MAX)
         : '';
 
-    const packSellPrice =
-      unitsPerPack > 1
-        ? clampNumber(
-            Number(formPackSellPrice) || sellPrice * unitsPerPack,
-            0,
-            1_000_000_000
-          )
-        : 0;
     const stock = clampNumber(Number(formStock) || 0, 0, 10_000_000);
     const minStock = clampNumber(Number(formMinStock) || 0, 0, 10_000_000);
 
@@ -300,9 +358,11 @@ export function InventoryManager({
           name,
           category,
           unit,
-          packUnit,
-          unitsPerPack,
-          packSellPrice,
+          packUnit: legacyPack.packUnit,
+          unitsPerPack: legacyPack.unitsPerPack,
+          packSellPrice: legacyPack.packSellPrice,
+          extraBarcodes,
+          extraUnits,
           costPrice,
           sellPrice,
           promoType,
@@ -339,9 +399,11 @@ export function InventoryManager({
           name,
           category,
           unit,
-          packUnit,
-          unitsPerPack,
-          packSellPrice,
+          packUnit: legacyPack.packUnit,
+          unitsPerPack: legacyPack.unitsPerPack,
+          packSellPrice: legacyPack.packSellPrice,
+          extraBarcodes,
+          extraUnits,
           costPrice,
           sellPrice,
           promoType,
@@ -387,10 +449,10 @@ export function InventoryManager({
     const rawQty = clampNumber(Number(importQty) || 0, 1, 10_000_000);
     if (rawQty <= 0) return;
 
-    const conversion =
-      importByPack && (importTarget.unitsPerPack ?? 1) > 1
-        ? importTarget.unitsPerPack ?? 1
-        : 1;
+    const unitList = getProductUnits(importTarget);
+    const chosenUnit =
+      unitList.find((u) => u.key === importUnitKey) ?? unitList[0];
+    const conversion = chosenUnit.conversion;
     const baseDelta = rawQty * conversion;
 
     setImporting(true);
@@ -407,7 +469,7 @@ export function InventoryManager({
 
       const unitPrefix =
         conversion > 1
-          ? `Nhập ${rawQty} ${importTarget.packUnit} (${baseDelta} ${importTarget.unit})`
+          ? `Nhập ${rawQty} ${chosenUnit.unit} (${baseDelta} ${importTarget.unit})`
           : `Nhập ${rawQty} ${importTarget.unit}`;
       const fullNote = importNote.trim()
         ? `${unitPrefix} · ${importNote.trim()}`
@@ -429,7 +491,7 @@ export function InventoryManager({
       setImportTarget(null);
       setImportQty('10');
       setImportNote('');
-      setImportByPack(false);
+      setImportUnitKey('base');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, path);
     } finally {
@@ -462,6 +524,16 @@ export function InventoryManager({
         const batch = writeBatch(db);
 
         for (const row of chunk) {
+          const derivedPack =
+            row.extraUnits.length > 0
+              ? deriveLegacyPackFields(row.extraUnits)
+              : {
+                  packUnit: row.unitsPerPack > 1 ? row.packUnit : '',
+                  unitsPerPack: row.unitsPerPack,
+                  packSellPrice:
+                    row.unitsPerPack > 1 ? row.packSellPrice : 0,
+                };
+
           if (row.matchedProductId) {
             const nextStock = Math.min(
               10_000_000,
@@ -476,12 +548,14 @@ export function InventoryManager({
             );
             batch.update(ref, {
               barcode: row.barcode,
+              extraBarcodes: row.extraBarcodes,
+              extraUnits: row.extraUnits,
               name: row.name,
               category: row.category,
               unit: row.unit,
-              packUnit: row.unitsPerPack > 1 ? row.packUnit : '',
-              unitsPerPack: row.unitsPerPack,
-              packSellPrice: row.unitsPerPack > 1 ? row.packSellPrice : 0,
+              packUnit: derivedPack.packUnit,
+              unitsPerPack: derivedPack.unitsPerPack,
+              packSellPrice: derivedPack.packSellPrice,
               costPrice: row.costPrice,
               sellPrice: row.sellPrice,
               stock: nextStock,
@@ -509,12 +583,14 @@ export function InventoryManager({
             batch.set(ref, {
               ownerId: storeId,
               barcode: row.barcode,
+              extraBarcodes: row.extraBarcodes,
+              extraUnits: row.extraUnits,
               name: row.name,
               category: row.category,
               unit: row.unit,
-              packUnit: row.unitsPerPack > 1 ? row.packUnit : '',
-              unitsPerPack: row.unitsPerPack,
-              packSellPrice: row.unitsPerPack > 1 ? row.packSellPrice : 0,
+              packUnit: derivedPack.packUnit,
+              unitsPerPack: derivedPack.unitsPerPack,
+              packSellPrice: derivedPack.packSellPrice,
               costPrice: row.costPrice,
               sellPrice: row.sellPrice,
               promoType: 'none',
@@ -812,7 +888,7 @@ export function InventoryManager({
                     <th className="py-3 px-3">ĐVT &amp; Quy đổi</th>
                     <th className="py-3 px-3 text-right">Giá nhập lẻ</th>
                     <th className="py-3 px-3 text-right">Giá gốc &amp; KM</th>
-                    <th className="py-3 px-3 text-right">Giá bán thùng</th>
+                    <th className="py-3 px-3 text-right">Giá đơn vị lớn</th>
                     <th className="py-3 px-3 text-right">Tồn kho</th>
                     <th className="py-3 px-3">Trạng thái</th>
                     <th className="py-3 px-4 text-right">Thao tác</th>
@@ -822,10 +898,21 @@ export function InventoryManager({
                   {filteredProducts.map((p) => {
                     const outOfStock = p.stock <= 0;
                     const lowStock = !outOfStock && p.stock <= p.minStock;
-                    const hasPack =
-                      Boolean(p.packUnit?.trim()) && (p.unitsPerPack ?? 1) > 1;
-                    const packQtyApprox = hasPack
-                      ? Math.floor(p.stock / (p.unitsPerPack ?? 1))
+                    const allUnits = getProductUnits(p);
+                    const secondaryUnits = allUnits.slice(1);
+                    const allBarcodes = getAllProductBarcodes(p);
+                    const extraBarcodeCount = Math.max(
+                      0,
+                      allBarcodes.length - 1
+                    );
+                    const largestUnit =
+                      secondaryUnits.length > 0
+                        ? [...secondaryUnits].sort(
+                            (a, b) => b.conversion - a.conversion
+                          )[0]
+                        : null;
+                    const largestQtyApprox = largestUnit
+                      ? Math.floor(p.stock / largestUnit.conversion)
                       : 0;
                     const checked = selectedIds.includes(p.id);
                     const promoType = p.promoType ?? 'none';
@@ -849,7 +936,15 @@ export function InventoryManager({
                           />
                         </td>
                         <td className="py-2.5 px-3 font-mono text-xs text-slate-600">
-                          {p.barcode}
+                          <div>{p.barcode}</div>
+                          {extraBarcodeCount > 0 && (
+                            <div
+                              className="text-[10.5px] font-sans text-emerald-700 font-medium"
+                              title={allBarcodes.join(', ')}
+                            >
+                              +{extraBarcodeCount} mã phụ/đơn vị
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="font-medium text-slate-900">
@@ -867,11 +962,15 @@ export function InventoryManager({
                         </td>
                         <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
                           <div>{p.unit}</div>
-                          {hasPack && (
-                            <div className="text-slate-400 tabular-nums">
-                              1 {p.packUnit} = {p.unitsPerPack} {p.unit}
+                          {secondaryUnits.map((su) => (
+                            <div
+                              key={su.key}
+                              className="text-slate-400 tabular-nums"
+                            >
+                              1 {su.unit} = {su.conversion} {p.unit}
+                              {su.barcode ? ` · ${su.barcode}` : ''}
                             </div>
-                          )}
+                          ))}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono text-slate-600 tabular-nums">
                           {formatVND(p.costPrice)}
@@ -913,23 +1012,29 @@ export function InventoryManager({
                             </span>
                           )}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-emerald-700 tabular-nums">
-                          {hasPack
-                            ? promoType === 'free'
-                              ? '0 ₫'
-                              : formatVND(
-                                  p.packSellPrice ??
-                                    p.sellPrice * (p.unitsPerPack ?? 1)
-                                )
-                            : '—'}
+                        <td className="py-2.5 px-3 text-right font-mono text-emerald-700 tabular-nums whitespace-nowrap">
+                          {secondaryUnits.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {secondaryUnits.map((su) => (
+                                <div key={su.key} className="text-xs">
+                                  <span className="font-sans text-slate-500 mr-1">
+                                    {su.unit}:
+                                  </span>
+                                  {formatVND(su.sellPrice)}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                           <div className="font-bold text-slate-900">
                             {formatNumber(p.stock)} {p.unit}
                           </div>
-                          {hasPack && (
+                          {largestUnit && (
                             <div className="text-[11px] text-slate-400">
-                              ~{packQtyApprox} {p.packUnit}
+                              ~{largestQtyApprox} {largestUnit.unit}
                             </div>
                           )}
                         </td>
@@ -957,8 +1062,10 @@ export function InventoryManager({
                               type="button"
                               onClick={() => {
                                 setImportTarget(p);
-                                setImportByPack(hasPack);
-                                setImportQty(hasPack ? '2' : '10');
+                                setImportUnitKey(
+                                  largestUnit ? largestUnit.key : 'base'
+                                );
+                                setImportQty(largestUnit ? '2' : '10');
                                 setImportNote('');
                               }}
                               className="px-2 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 rounded-md inline-flex items-center gap-1 transition-colors"
@@ -1075,10 +1182,16 @@ export function InventoryManager({
               </button>
             </div>
             <form onSubmit={handleSaveProduct} className="space-y-4">
+              {formError && (
+                <div className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                  {formError}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Mã vạch / SKU
+                    Mã vạch chính ({formUnit || 'lẻ'})
                   </label>
                   <div className="flex gap-1.5">
                     <input
@@ -1087,6 +1200,7 @@ export function InventoryManager({
                       maxLength={FIELD_LIMITS.BARCODE_MAX}
                       value={formBarcode}
                       onChange={(e) => setFormBarcode(e.target.value)}
+                      placeholder="Mã hộp / chai / gói lẻ"
                       className="flex-1 h-10 px-3 font-mono text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
                     />
                     <button
@@ -1117,6 +1231,19 @@ export function InventoryManager({
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Mã vạch phụ khác cho {formUnit || 'đơn vị lẻ'} (nếu đổi mẫu/lô — cách nhau bằng dấu phẩy)
+                </label>
+                <input
+                  type="text"
+                  value={formExtraBarcodes}
+                  onChange={(e) => setFormExtraBarcodes(e.target.value)}
+                  placeholder="Ví dụ: 8934673100113, 8934673100114"
+                  className="w-full h-9 px-3 font-mono text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                />
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -1128,7 +1255,7 @@ export function InventoryManager({
                     maxLength={FIELD_LIMITS.PRODUCT_NAME_MAX}
                     value={formName}
                     onChange={(e) => setFormName(e.target.value)}
-                    placeholder="Ví dụ: Mì Hảo Hảo Tôm Chua Cay"
+                    placeholder="Ví dụ: Sữa tươi Vinamilk 180ml"
                     className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
                     autoFocus
                   />
@@ -1143,7 +1270,7 @@ export function InventoryManager({
                     maxLength={FIELD_LIMITS.UNIT_MAX}
                     value={formUnit}
                     onChange={(e) => setFormUnit(e.target.value)}
-                    placeholder="Gói, Lon, Chai"
+                    placeholder="Hộp, Gói, Lon"
                     className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
                   />
                 </div>
@@ -1206,53 +1333,163 @@ export function InventoryManager({
                 </div>
               </div>
 
-              {/* Box / Pack Conversion Section */}
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
-                <div className="text-xs font-semibold text-slate-800">
-                  Quy đổi bán theo thùng / lốc (nếu có)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Multi-Unit & Multi-Barcode Conversion Section (e.g. Vỉ, Lốc, Thùng) */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Tên đơn vị lớn
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={FIELD_LIMITS.UNIT_MAX}
-                      value={formPackUnit}
-                      onChange={(e) => setFormPackUnit(e.target.value)}
-                      placeholder="Thùng, Lốc, Hộp"
-                      className="w-full h-9 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
-                    />
+                    <div className="text-xs font-semibold text-slate-800">
+                      Đơn vị quy đổi &amp; Mã vạch riêng (Vỉ / Lốc / Thùng...)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Quét đúng mã vỉ hoặc mã thùng khi bán sẽ tự động tính giá và trừ kho đúng số lượng.
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      1 {formPackUnit || 'Thùng'} = ? {formUnit || 'lẻ'}
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={10000}
-                      value={formUnitsPerPack}
-                      onChange={(e) => setFormUnitsPerPack(e.target.value)}
-                      className="w-full h-9 px-3 font-mono text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-600 mb-1">
-                      Giá bán 1 {formPackUnit || 'Thùng'} (₫)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      disabled={(Number(formUnitsPerPack) || 1) <= 1}
-                      value={formPackSellPrice}
-                      onChange={(e) => setFormPackSellPrice(e.target.value)}
-                      placeholder="Ví dụ: 120000"
-                      className="w-full h-9 px-3 font-mono text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 disabled:bg-slate-100"
-                    />
+                  <div className="flex items-center gap-1.5">
+                    {formExtraUnits.length < FIELD_LIMITS.EXTRA_UNITS_MAX && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            addExtraUnitRow({ unit: 'Vỉ', conversion: 4 })
+                          }
+                          className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg"
+                        >
+                          + Vỉ (×4)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            addExtraUnitRow({ unit: 'Thùng', conversion: 48 })
+                          }
+                          className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg"
+                        >
+                          + Thùng
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
+
+                {formExtraUnits.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => addExtraUnitRow()}
+                    className="w-full py-2 border border-dashed border-slate-300 rounded-lg text-xs font-medium text-slate-600 hover:border-emerald-600 hover:text-emerald-700 transition-colors"
+                  >
+                    + Thêm đơn vị bán lớn (mã vỉ, mã lốc, mã thùng...)
+                  </button>
+                ) : (
+                  <div className="space-y-2.5">
+                    {formExtraUnits.map((row, idx) => (
+                      <div
+                        key={idx}
+                        className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                          <div className="sm:col-span-5">
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Mã vạch riêng (nếu có)
+                            </label>
+                            <div className="flex gap-1">
+                              <input
+                                type="text"
+                                maxLength={FIELD_LIMITS.BARCODE_MAX}
+                                value={row.barcode}
+                                onChange={(e) =>
+                                  updateExtraUnitRow(idx, {
+                                    barcode: e.target.value,
+                                  })
+                                }
+                                placeholder={`Mã ${row.unit || 'đơn vị'}`}
+                                className="flex-1 h-9 px-2.5 font-mono text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setCameraMode(`unit:${idx}`)}
+                                title={`Quét mã ${row.unit || 'đơn vị'}`}
+                                className="h-9 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg shrink-0"
+                              >
+                                <Camera className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Đơn vị
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              maxLength={FIELD_LIMITS.UNIT_MAX}
+                              value={row.unit}
+                              onChange={(e) =>
+                                updateExtraUnitRow(idx, {
+                                  unit: e.target.value,
+                                })
+                              }
+                              placeholder="Vỉ / Thùng"
+                              className="w-full h-9 px-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              SL ({formUnit || 'lẻ'})
+                            </label>
+                            <input
+                              type="number"
+                              required
+                              min={1}
+                              max={10000}
+                              value={row.conversion}
+                              onChange={(e) =>
+                                updateExtraUnitRow(idx, {
+                                  conversion: Math.max(
+                                    1,
+                                    Number(e.target.value) || 1
+                                  ),
+                                })
+                              }
+                              className="w-full h-9 px-2 font-mono text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 tabular-nums"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                              Giá bán (₫)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={row.sellPrice}
+                              onChange={(e) =>
+                                updateExtraUnitRow(idx, {
+                                  sellPrice: Math.max(
+                                    0,
+                                    Number(e.target.value) || 0
+                                  ),
+                                })
+                              }
+                              className="w-full h-9 px-2 font-mono text-xs border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 tabular-nums"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-1 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => removeExtraUnitRow(idx)}
+                              className="h-9 w-9 inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg"
+                              aria-label="Xóa đơn vị"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Promotion & 0d Configuration Section */}
@@ -1448,61 +1685,58 @@ export function InventoryManager({
               </div>
             </div>
             <form onSubmit={handleImportStock} className="space-y-3">
-              {Boolean(importTarget.packUnit?.trim()) &&
-                (importTarget.unitsPerPack ?? 1) > 1 && (
-                  <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setImportByPack(false)}
-                      className={`py-1.5 text-xs font-semibold rounded-md ${
-                        !importByPack
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      Theo {importTarget.unit}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImportByPack(true)}
-                      className={`py-1.5 text-xs font-semibold rounded-md ${
-                        importByPack
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600'
-                      }`}
-                    >
-                      Theo {importTarget.packUnit} (×{importTarget.unitsPerPack})
-                    </button>
-                  </div>
-                )}
+              {(() => {
+                const unitList = getProductUnits(importTarget);
+                const selectedUnit =
+                  unitList.find((u) => u.key === importUnitKey) ?? unitList[0];
+                return (
+                  <>
+                    {unitList.length > 1 && (
+                      <div className="flex flex-wrap gap-1.5 p-1 bg-slate-100 rounded-lg">
+                        {unitList.map((u) => (
+                          <button
+                            key={u.key}
+                            type="button"
+                            onClick={() => setImportUnitKey(u.key)}
+                            className={`flex-1 min-w-[90px] py-1.5 px-2 text-xs font-semibold rounded-md whitespace-nowrap ${
+                              selectedUnit.key === u.key
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {u.unit}
+                            {u.conversion > 1 ? ` (×${u.conversion})` : ''}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Số lượng nhập thêm (
-                  {importByPack && importTarget.packUnit
-                    ? importTarget.packUnit
-                    : importTarget.unit}
-                  )
-                </label>
-                <input
-                  type="number"
-                  required
-                  min={1}
-                  value={importQty}
-                  onChange={(e) => setImportQty(e.target.value)}
-                  className="w-full h-10 px-3 font-mono text-sm font-semibold border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
-                  autoFocus
-                />
-                {importByPack && (importTarget.unitsPerPack ?? 1) > 1 && (
-                  <div className="text-xs text-emerald-700 mt-1 font-mono tabular-nums">
-                    Quy đổi cộng kho: +
-                    {formatNumber(
-                      (Number(importQty) || 0) * (importTarget.unitsPerPack ?? 1)
-                    )}{' '}
-                    {importTarget.unit}
-                  </div>
-                )}
-              </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Số lượng nhập thêm ({selectedUnit.unit})
+                      </label>
+                      <input
+                        type="number"
+                        required
+                        min={1}
+                        value={importQty}
+                        onChange={(e) => setImportQty(e.target.value)}
+                        className="w-full h-10 px-3 font-mono text-sm font-semibold border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                        autoFocus
+                      />
+                      {selectedUnit.conversion > 1 && (
+                        <div className="text-xs text-emerald-700 mt-1 font-mono tabular-nums">
+                          Quy đổi cộng kho: +
+                          {formatNumber(
+                            (Number(importQty) || 0) * selectedUnit.conversion
+                          )}{' '}
+                          {importTarget.unit}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
                   Ghi chú / Nhà cung cấp
@@ -1699,12 +1933,19 @@ export function InventoryManager({
         continuous={false}
         title={
           cameraMode === 'form'
-            ? 'Quét mã vạch sản phẩm mới'
+            ? 'Quét mã vạch chính sản phẩm'
+            : cameraMode?.startsWith('unit:')
+            ? 'Quét mã vạch cho đơn vị quy đổi'
             : 'Quét mã vạch để tìm trong kho'
         }
         onScanCode={(code) => {
           if (cameraMode === 'form') {
             setFormBarcode(code);
+          } else if (cameraMode?.startsWith('unit:')) {
+            const idx = Number(cameraMode.slice(5));
+            if (Number.isFinite(idx)) {
+              updateExtraUnitRow(idx, { barcode: code });
+            }
           } else {
             setSearchQuery(code);
           }

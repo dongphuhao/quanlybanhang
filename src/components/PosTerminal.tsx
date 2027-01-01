@@ -44,6 +44,13 @@ import {
   normalizeSearchText,
 } from '../utils/format';
 import { buildTransferQrPayload } from '../utils/vietqr';
+import {
+  findProductAndUnitByBarcode,
+  getAllProductBarcodes,
+  getProductUnits,
+  matchesProductSearch,
+  NormalizedUnitOption,
+} from '../utils/productUnits';
 import { CameraScannerModal } from './CameraScannerModal';
 import { QrCodeSvg } from './QrCodeSvg';
 
@@ -136,10 +143,7 @@ export function PosTerminal({
         return false;
       }
       if (!q) return true;
-      return (
-        normalizeSearchText(p.name).includes(q) ||
-        p.barcode.toLowerCase().includes(q)
-      );
+      return matchesProductSearch(p, q);
     });
   }, [products, searchQuery, selectedCategory]);
 
@@ -198,38 +202,24 @@ export function PosTerminal({
     total,
   ]);
 
-  const addToCart = (product: Product, sellMode: SellUnitMode = 'base') => {
+  const addToCart = (
+    product: Product,
+    unitOption?: NormalizedUnitOption
+  ) => {
     setCheckoutError(null);
-    const hasPack =
-      Boolean(product.packUnit?.trim()) && (product.unitsPerPack ?? 1) > 1;
-    const effectiveMode: SellUnitMode =
-      sellMode === 'pack' && hasPack ? 'pack' : 'base';
-    const conversion =
-      effectiveMode === 'pack' ? product.unitsPerPack ?? 1 : 1;
-    const unitLabel =
-      effectiveMode === 'pack'
-        ? `${product.packUnit} (${conversion} ${product.unit})`
-        : product.unit;
+    const units = getProductUnits(product);
+    const chosen = unitOption ?? units[0];
+    const effectiveMode: SellUnitMode = chosen.isBase ? 'base' : 'pack';
+    const conversion = chosen.conversion;
+    const unitLabel = chosen.isBase
+      ? chosen.unit
+      : `${chosen.unit} (${conversion} ${product.unit})`;
 
     const promoType: PromoType = product.promoType ?? 'none';
     const isPromo = promoType === 'free';
-    const originalPrice =
-      effectiveMode === 'pack'
-        ? product.packSellPrice ?? product.sellPrice * conversion
-        : product.sellPrice;
-
-    const unitSellPrice = isPromo
-      ? 0
-      : effectiveMode === 'pack'
-      ? product.packSellPrice ??
-        (promoType === 'discount_price'
-          ? (product.promoPrice ?? product.sellPrice) * conversion
-          : product.sellPrice * conversion)
-      : promoType === 'discount_price'
-      ? product.promoPrice ?? product.sellPrice
-      : product.sellPrice;
-
-    const lineKey = `${product.id}__${effectiveMode}`;
+    const originalPrice = chosen.originalPrice;
+    const unitSellPrice = isPromo ? 0 : chosen.sellPrice;
+    const lineKey = `${product.id}__${chosen.key}`;
 
     setCart((prev) => {
       const existing = prev.find((c) => c.lineKey === lineKey);
@@ -271,7 +261,7 @@ export function PosTerminal({
           isPromo,
           sellMode: effectiveMode,
           unitConversion: conversion,
-          barcode: product.barcode,
+          barcode: chosen.barcode || product.barcode,
           name: product.name,
           unit: unitLabel,
           baseUnitName: product.unit,
@@ -295,33 +285,36 @@ export function PosTerminal({
     const raw = searchQuery.trim();
     if (!raw) return;
 
-    const exactBarcode = products.find(
-      (p) => p.barcode.toLowerCase() === raw.toLowerCase()
-    );
-    if (exactBarcode) {
-      addToCart(exactBarcode, 'base');
-      setScanFeedback({ ok: true, text: `Đã thêm: ${exactBarcode.name}` });
+    const matched = findProductAndUnitByBarcode(products, raw);
+    if (matched) {
+      addToCart(matched.product, matched.unitOption);
+      setScanFeedback({
+        ok: true,
+        text: `Đã thêm: ${matched.product.name} (${matched.unitOption.unit})`,
+      });
       setSearchQuery('');
       return;
     }
 
     if (filteredProducts.length === 1) {
-      addToCart(filteredProducts[0], 'base');
+      const units = getProductUnits(filteredProducts[0]);
+      addToCart(filteredProducts[0], units[0]);
       setScanFeedback({
         ok: true,
-        text: `Đã thêm: ${filteredProducts[0].name}`,
+        text: `Đã thêm: ${filteredProducts[0].name} (${units[0].unit})`,
       });
       setSearchQuery('');
     }
   };
 
   const handleCameraScan = (code: string) => {
-    const exact = products.find(
-      (p) => p.barcode.toLowerCase() === code.toLowerCase()
-    );
-    if (exact) {
-      addToCart(exact, 'base');
-      setScanFeedback({ ok: true, text: `Camera đã thêm: ${exact.name}` });
+    const matched = findProductAndUnitByBarcode(products, code);
+    if (matched) {
+      addToCart(matched.product, matched.unitOption);
+      setScanFeedback({
+        ok: true,
+        text: `Camera đã thêm: ${matched.product.name} (${matched.unitOption.unit})`,
+      });
     } else {
       setSearchQuery(code);
       setScanFeedback({
@@ -768,21 +761,12 @@ export function PosTerminal({
               {filteredProducts.map((product) => {
                 const outOfStock = product.stock <= 0;
                 const lowStock = !outOfStock && product.stock <= product.minStock;
-                const hasPack =
-                  Boolean(product.packUnit?.trim()) &&
-                  (product.unitsPerPack ?? 1) > 1;
+                const unitOptions = getProductUnits(product);
                 const promoType: PromoType = product.promoType ?? 'none';
-                const retailPrice =
-                  promoType === 'free'
-                    ? 0
-                    : promoType === 'discount_price'
-                    ? product.promoPrice ?? product.sellPrice
-                    : product.sellPrice;
-                const packPrice =
-                  promoType === 'free'
-                    ? 0
-                    : product.packSellPrice ??
-                      retailPrice * (product.unitsPerPack ?? 1);
+                const extraBarcodeCount = Math.max(
+                  0,
+                  getAllProductBarcodes(product).length - 1
+                );
                 const qtyInCartBase = cart
                   .filter((c) => c.productId === product.id)
                   .reduce(
@@ -806,7 +790,8 @@ export function PosTerminal({
                           {product.name}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
-                          {product.barcode} ·{' '}
+                          {product.barcode}
+                          {extraBarcodeCount > 0 ? ` (+${extraBarcodeCount} mã)` : ''} ·{' '}
                           <span
                             className={`font-sans font-medium ${
                               outOfStock
@@ -843,52 +828,52 @@ export function PosTerminal({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100">
-                      <button
-                        type="button"
-                        onClick={() => addToCart(product, 'base')}
-                        className="flex-1 min-h-[38px] px-2.5 py-1 bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-600 rounded-lg text-left transition-colors active:scale-[0.98]"
-                      >
-                        <div className="text-[10.5px] text-slate-500 truncate leading-tight">
-                          {product.unit}
-                        </div>
-                        <div className="flex items-baseline gap-1.5 flex-wrap leading-tight">
-                          <span
-                            className={`font-mono text-xs font-bold tabular-nums ${
-                              promoType === 'free'
-                                ? 'text-amber-700'
-                                : promoType === 'discount_price'
-                                ? 'text-emerald-700'
-                                : 'text-slate-900'
-                            }`}
-                          >
-                            {formatVND(retailPrice)}
-                          </span>
-                          {(promoType === 'free' ||
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-100">
+                      {unitOptions.map((uo) => {
+                        const showStrikethrough =
+                          uo.isBase &&
+                          (promoType === 'free' ||
                             (promoType === 'discount_price' &&
-                              product.sellPrice > retailPrice)) &&
-                            product.sellPrice > 0 && (
-                              <span className="font-mono text-[10px] text-slate-400 line-through tabular-nums">
-                                {formatVND(product.sellPrice)}
+                              uo.originalPrice > uo.sellPrice)) &&
+                          uo.originalPrice > 0;
+                        return (
+                          <button
+                            key={uo.key}
+                            type="button"
+                            onClick={() => addToCart(product, uo)}
+                            className="flex-1 min-w-[82px] min-h-[38px] px-2 py-1 bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-600 rounded-lg text-left transition-colors active:scale-[0.98]"
+                            title={
+                              uo.barcode
+                                ? `Mã: ${uo.barcode}`
+                                : `Bán theo ${uo.unit}`
+                            }
+                          >
+                            <div className="text-[10.5px] text-slate-500 truncate tabular-nums leading-tight">
+                              {uo.isBase
+                                ? uo.unit
+                                : `${uo.unit} (×${uo.conversion})`}
+                            </div>
+                            <div className="flex items-baseline gap-1 flex-wrap leading-tight">
+                              <span
+                                className={`font-mono text-xs font-bold tabular-nums ${
+                                  promoType === 'free'
+                                    ? 'text-amber-700'
+                                    : !uo.isBase || promoType === 'discount_price'
+                                    ? 'text-emerald-700'
+                                    : 'text-slate-900'
+                                }`}
+                              >
+                                {formatVND(uo.sellPrice)}
                               </span>
-                            )}
-                        </div>
-                      </button>
-
-                      {hasPack && (
-                        <button
-                          type="button"
-                          onClick={() => addToCart(product, 'pack')}
-                          className="flex-1 min-h-[38px] px-2.5 py-1 bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-600 rounded-lg text-left transition-colors active:scale-[0.98]"
-                        >
-                          <div className="text-[10.5px] text-slate-500 truncate tabular-nums leading-tight">
-                            {product.packUnit} ({product.unitsPerPack})
-                          </div>
-                          <div className="font-mono text-xs font-bold text-emerald-700 tabular-nums leading-tight">
-                            {formatVND(packPrice)}
-                          </div>
-                        </button>
-                      )}
+                              {showStrikethrough && (
+                                <span className="font-mono text-[10px] text-slate-400 line-through tabular-nums">
+                                  {formatVND(uo.originalPrice)}
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 );

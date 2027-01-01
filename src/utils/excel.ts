@@ -4,13 +4,21 @@ import {
   Invoice,
   Product,
   PRODUCT_CATEGORIES,
+  ProductUnitOption,
   StockMovement,
 } from '../types';
 import { clampNumber, clampText, toDateValue } from './format';
+import {
+  getAllProductBarcodes,
+  sanitizeExtraBarcodes,
+  sanitizeExtraUnits,
+} from './productUnits';
 
 export interface ImportedProductRow {
   rowNumber: number;
   barcode: string;
+  extraBarcodes: string[];
+  extraUnits: ProductUnitOption[];
   name: string;
   category: string;
   unit: string;
@@ -30,6 +38,7 @@ export function exportProductsToExcel(products: Product[], storeName: string) {
   const rows = products.map((p, index) => ({
     STT: index + 1,
     'Mã vạch / SKU': p.barcode,
+    'Mã vạch phụ': (p.extraBarcodes ?? []).join(', '),
     'Tên sản phẩm': p.name,
     'Danh mục': p.category,
     'Đơn vị lẻ': p.unit,
@@ -38,6 +47,9 @@ export function exportProductsToExcel(products: Product[], storeName: string) {
     'Giá nhập lẻ (₫)': p.costPrice,
     'Giá bán lẻ (₫)': p.sellPrice,
     'Giá bán thùng (₫)': p.packSellPrice ?? 0,
+    'Đơn vị & Mã khác': (p.extraUnits ?? [])
+      .map((u) => `${u.unit}|${u.conversion}|${u.sellPrice}|${u.barcode}`)
+      .join('; '),
     'Tồn kho (lẻ)': p.stock,
     'Mức báo hết': p.minStock,
   }));
@@ -46,6 +58,7 @@ export function exportProductsToExcel(products: Product[], storeName: string) {
   ws['!cols'] = [
     { wch: 6 },
     { wch: 18 },
+    { wch: 24 },
     { wch: 36 },
     { wch: 20 },
     { wch: 12 },
@@ -54,6 +67,7 @@ export function exportProductsToExcel(products: Product[], storeName: string) {
     { wch: 16 },
     { wch: 16 },
     { wch: 18 },
+    { wch: 38 },
     { wch: 14 },
     { wch: 14 },
   ];
@@ -68,21 +82,24 @@ export function exportProductsToExcel(products: Product[], storeName: string) {
 export function downloadProductTemplateExcel() {
   const templateRows = [
     {
-      'Mã vạch / SKU': '8934563138165',
-      'Tên sản phẩm': 'Mì Hảo Hảo Tôm Chua Cay gói 75g',
-      'Danh mục': 'Mì & Thực phẩm khô',
-      'Đơn vị lẻ': 'Gói',
+      'Mã vạch / SKU': '8934673100112',
+      'Mã vạch phụ': '8934673100113',
+      'Tên sản phẩm': 'Sữa tươi Vinamilk 180ml',
+      'Danh mục': 'Sữa & Bánh kẹo',
+      'Đơn vị lẻ': 'Hộp',
       'Đơn vị thùng': 'Thùng',
-      'Quy đổi': 30,
-      'Giá nhập lẻ': 3400,
-      'Giá bán lẻ': 4500,
-      'Giá bán thùng': 120000,
-      'Số lượng nhập': 60,
-      'Mức báo hết': 30,
-      'Ghi chú nhập': 'Nhập lô đầu tuần',
+      'Quy đổi': 48,
+      'Giá nhập lẻ': 7200,
+      'Giá bán lẻ': 9000,
+      'Giá bán thùng': 410000,
+      'Đơn vị & Mã khác': 'Vỉ|4|35000|8934673200112; Thùng|48|410000|8934673900112',
+      'Số lượng nhập': 96,
+      'Mức báo hết': 24,
+      'Ghi chú nhập': 'Mẫu sản phẩm nhiều mã (hộp/vỉ/thùng)',
     },
     {
       'Mã vạch / SKU': '8935049501015',
+      'Mã vạch phụ': '',
       'Tên sản phẩm': 'Nước ngọt Coca-Cola lon 320ml',
       'Danh mục': 'Đồ uống',
       'Đơn vị lẻ': 'Lon',
@@ -91,6 +108,7 @@ export function downloadProductTemplateExcel() {
       'Giá nhập lẻ': 7500,
       'Giá bán lẻ': 10000,
       'Giá bán thùng': 220000,
+      'Đơn vị & Mã khác': 'Lốc|6|58000|8935049501060; Thùng|24|220000|8935049501244',
       'Số lượng nhập': 48,
       'Mức báo hết': 24,
       'Ghi chú nhập': 'Nhập NPP Coca-Cola',
@@ -100,7 +118,8 @@ export function downloadProductTemplateExcel() {
   const ws = XLSX.utils.json_to_sheet(templateRows);
   ws['!cols'] = [
     { wch: 18 },
-    { wch: 36 },
+    { wch: 18 },
+    { wch: 34 },
     { wch: 20 },
     { wch: 12 },
     { wch: 14 },
@@ -108,9 +127,10 @@ export function downloadProductTemplateExcel() {
     { wch: 14 },
     { wch: 14 },
     { wch: 16 },
+    { wch: 44 },
     { wch: 15 },
     { wch: 14 },
-    { wch: 24 },
+    { wch: 28 },
   ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'MauNhapHang');
@@ -156,7 +176,9 @@ export async function parseProductsExcelFile(
 
   const byBarcode = new Map<string, Product>();
   for (const p of existingProducts) {
-    byBarcode.set(p.barcode.trim().toLowerCase(), p);
+    getAllProductBarcodes(p).forEach((code) => {
+      byBarcode.set(code.toLowerCase(), p);
+    });
   }
 
   const rows: ImportedProductRow[] = [];
@@ -232,9 +254,43 @@ export async function parseProductsExcelFile(
       pickField(raw, ['Ghi chú nhập', 'Ghi chú', 'Note']) ?? 'Nhập hàng từ Excel'
     );
 
+    const rawExtraBarcodes = String(
+      pickField(raw, ['Mã vạch phụ', 'ExtraBarcodes', 'MaPhu']) ?? ''
+    );
+    const extraBarcodes =
+      rawExtraBarcodes.trim().length > 0
+        ? sanitizeExtraBarcodes(rawExtraBarcodes).filter(
+            (c) => c.toLowerCase() !== barcode.toLowerCase()
+          )
+        : matched?.extraBarcodes ?? [];
+
+    const rawExtraUnitsStr = String(
+      pickField(raw, ['Đơn vị & Mã khác', 'ExtraUnits', 'DonViKhac']) ?? ''
+    ).trim();
+    const sellPriceSanitized = clampNumber(sellVal || 0, 0, 1_000_000_000);
+    let extraUnits: ProductUnitOption[] = matched?.extraUnits ?? [];
+    if (rawExtraUnitsStr) {
+      const parsed: ProductUnitOption[] = rawExtraUnitsStr
+        .split(/[;\n]+/)
+        .map((chunk) => chunk.trim())
+        .filter(Boolean)
+        .map((chunk) => {
+          const [uName, uConv, uPrice, uBarcode] = chunk.split('|');
+          return {
+            unit: (uName ?? '').trim(),
+            conversion: Number(uConv) || 1,
+            sellPrice: Number(uPrice) || 0,
+            barcode: (uBarcode ?? '').trim(),
+          };
+        });
+      extraUnits = sanitizeExtraUnits(parsed, sellPriceSanitized);
+    }
+
     rows.push({
       rowNumber,
       barcode,
+      extraBarcodes,
+      extraUnits,
       name,
       category: clampText(rawCat || 'Khác', FIELD_LIMITS.CATEGORY_MAX),
       unit: clampText(rawUnit || 'Cái', FIELD_LIMITS.UNIT_MAX),
@@ -242,7 +298,7 @@ export async function parseProductsExcelFile(
       unitsPerPack: clampNumber(unitsPerPackVal || 1, 1, 10000),
       packSellPrice: clampNumber(packSellVal || 0, 0, 1_000_000_000),
       costPrice: clampNumber(costVal || 0, 0, 1_000_000_000),
-      sellPrice: clampNumber(sellVal || 0, 0, 1_000_000_000),
+      sellPrice: sellPriceSanitized,
       importQty: clampNumber(importQtyVal || 0, 0, 10_000_000),
       minStock: clampNumber(minStockVal || 5, 0, 10_000_000),
       matchedProductId: matched?.id,

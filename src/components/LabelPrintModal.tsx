@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Minus, Plus, Printer, Tag, Trash2, X } from 'lucide-react';
 import { Product } from '../types';
 import { formatVND } from '../utils/format';
+import { getProductUnits } from '../utils/productUnits';
 import { BarcodeSvg } from './BarcodeSvg';
 
 export type LabelLayoutMode = 'thermal_2col' | 'thermal_3col' | 'a4_24';
@@ -318,14 +319,13 @@ export function PrintableLabelSheet({
             (promoType === 'free' || promoType === 'discount_price') &&
             p.sellPrice > effectiveRetail &&
             p.sellPrice > 0;
-          const hasPack =
-            payload.showPackPrice &&
-            Boolean(p.packUnit?.trim()) &&
-            (p.unitsPerPack ?? 1) > 1;
-          const packPrice =
-            promoType === 'free'
-              ? 0
-              : p.packSellPrice ?? effectiveRetail * (p.unitsPerPack ?? 1);
+          const unitList = getProductUnits(p);
+          const extraUnits = unitList.slice(1);
+          const largestExtra =
+            extraUnits.length > 0
+              ? [...extraUnits].sort((a, b) => b.conversion - a.conversion)[0]
+              : null;
+          const hasPack = payload.showPackPrice && Boolean(largestExtra);
 
           return (
             <div
@@ -380,11 +380,15 @@ export function PrintableLabelSheet({
                     Mua {p.promoBuyQty ?? 1} tặng {p.promoGiftQty ?? 0}
                   </div>
                 )}
-                {hasPack && (
-                  <div className="text-[8.5px] font-semibold text-neutral-700">
-                    {p.packUnit}: {formatVND(packPrice)}
-                  </div>
-                )}
+                {hasPack &&
+                  extraUnits.slice(0, 2).map((eu) => (
+                    <div
+                      key={eu.key}
+                      className="text-[8px] font-semibold text-neutral-700 leading-tight"
+                    >
+                      {eu.unit} (×{eu.conversion}): {formatVND(eu.sellPrice)}
+                    </div>
+                  ))}
               </div>
             </div>
           );

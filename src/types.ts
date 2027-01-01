@@ -59,6 +59,8 @@ export const FIELD_LIMITS = {
   CATEGORY_MAX: 60,
   UNIT_MAX: 30,
   PROMO_LABEL_MAX: 80,
+  EXTRA_BARCODES_MAX: 15,
+  EXTRA_UNITS_MAX: 10,
   INVOICE_CODE_MAX: 40,
   CASHIER_NAME_MAX: 80,
   NOTE_MAX: 200,
@@ -82,6 +84,13 @@ export interface StoreSettings {
   updatedAt?: Timestamp | null;
 }
 
+export interface ProductUnitOption {
+  barcode: string;
+  unit: string;
+  conversion: number;
+  sellPrice: number;
+}
+
 export interface Product {
   id: string;
   ownerId: string;
@@ -92,6 +101,8 @@ export interface Product {
   packUnit?: string;
   unitsPerPack?: number;
   packSellPrice?: number;
+  extraBarcodes?: string[];
+  extraUnits?: ProductUnitOption[];
   costPrice: number;
   sellPrice: number;
   promoType?: PromoType;
