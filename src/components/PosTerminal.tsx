@@ -1214,16 +1214,16 @@ export function PosTerminal({
   });
 
   return (
-    <div className="space-y-3 lg:space-y-0 pb-16 lg:pb-0">
+    <div className="space-y-3 lg:space-y-0 lg:flex-1 lg:min-h-0 lg:flex lg:flex-col pb-16 lg:pb-0">
       {/* Mobile / Tablet Pane Switcher (keeps Cart immediately accessible without scrolling) */}
-      <div className="lg:hidden grid grid-cols-2 gap-1.5 p-1 bg-slate-200/80 rounded-xl">
+      <div className="lg:hidden grid grid-cols-2 gap-1.5 p-1 bg-indigo-100/80 border border-indigo-200/70 rounded-xl">
         <button
           type="button"
           onClick={() => setMobilePane('catalog')}
-          className={`h-10 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+          className={`h-10 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap ${
             mobilePane === 'catalog'
-              ? 'bg-white text-slate-900 shadow-xs'
-              : 'text-slate-600'
+              ? 'bg-white text-indigo-900 shadow-sm'
+              : 'text-indigo-700/80'
           }`}
         >
           <ShoppingBag className="w-3.5 h-3.5" />
@@ -1232,10 +1232,10 @@ export function PosTerminal({
         <button
           type="button"
           onClick={() => setMobilePane('cart')}
-          className={`h-10 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap tabular-nums ${
+          className={`h-10 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all whitespace-nowrap tabular-nums ${
             mobilePane === 'cart'
-              ? 'bg-emerald-600 text-white shadow-xs'
-              : 'text-slate-700'
+              ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-fuchsia-600 text-white shadow-sm'
+              : 'text-indigo-800'
           }`}
         >
           <ShoppingCart className="w-3.5 h-3.5" />
@@ -1244,21 +1244,21 @@ export function PosTerminal({
       </div>
 
       {/* Desktop 1/3 Catalog + 2/3 Selling/Order Split */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-3 lg:gap-4 lg:flex-1 lg:min-h-0 items-stretch">
         {/* LEFT 1/3: Search, Icon Camera, Quick Add & Product Details */}
         <div
-          className={`space-y-3 min-w-0 ${
-            mobilePane === 'cart' ? 'hidden lg:block' : 'block'
+          className={`flex-col gap-3 min-w-0 lg:h-full lg:min-h-0 ${
+            mobilePane === 'cart' ? 'hidden lg:flex' : 'flex'
           }`}
         >
-          <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+          <div className="bg-white/95 backdrop-blur-xs border border-indigo-200/80 border-t-[3px] border-t-indigo-600 rounded-2xl p-3 space-y-2.5 shadow-sm shadow-indigo-950/5 shrink-0">
             <div className="flex gap-1.5">
               <form
                 onSubmit={handleBarcodeOrSearchSubmit}
                 autoComplete="off"
                 className="relative flex-1 min-w-0"
               >
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-4 h-4 text-indigo-600 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={searchInputRef}
                   type="search"
@@ -1271,20 +1271,20 @@ export function PosTerminal({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Quét mã / tên hàng (F2)..."
-                  className="w-full h-10 pl-9 pr-8 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-600 transition-colors"
+                  className="w-full h-10 pl-9 pr-8 text-base sm:text-sm bg-indigo-50/40 border border-indigo-200 rounded-xl focus:outline-none focus:bg-white focus:ring-2 focus:ring-violet-500/20 focus:border-indigo-500 transition-colors"
                   autoFocus
                 />
                 {searchQuery ? (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-rose-600"
                     aria-label="Xóa tìm kiếm"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 ) : (
-                  <span className="hidden xl:inline-flex items-center absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
+                  <span className="hidden xl:inline-flex items-center absolute right-2.5 top-1/2 -translate-y-1/2 text-indigo-400 pointer-events-none">
                     <Barcode className="w-4 h-4" />
                   </span>
                 )}
@@ -1298,7 +1298,7 @@ export function PosTerminal({
                 }}
                 title="Quét mã vạch bằng Camera"
                 aria-label="Quét mã vạch bằng Camera"
-                className="w-10 h-10 inline-flex items-center justify-center text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors shrink-0"
+                className="w-10 h-10 inline-flex items-center justify-center text-white bg-gradient-to-br from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 rounded-xl transition-all shrink-0 shadow-sm shadow-indigo-500/30"
               >
                 <Camera className="w-4 h-4" />
               </button>
@@ -1308,7 +1308,7 @@ export function PosTerminal({
               <button
                 type="button"
                 onClick={() => openQuickAddProduct(searchQuery)}
-                className="flex-1 h-9 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
+                className="flex-1 h-9 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-bold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-500 hover:to-fuchsia-500 rounded-xl transition-all whitespace-nowrap shadow-sm shadow-fuchsia-500/25"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Thêm SP
@@ -1316,19 +1316,19 @@ export function PosTerminal({
               <button
                 type="button"
                 onClick={() => setShowCustomModal(true)}
-                className="flex-1 h-9 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
+                className="flex-1 h-9 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-xl transition-colors whitespace-nowrap"
               >
-                <PackagePlus className="w-3.5 h-3.5 text-emerald-600" />
+                <PackagePlus className="w-3.5 h-3.5 text-amber-600" />
                 Hàng lẻ
               </button>
             </div>
 
             {scanFeedback && (
               <div
-                className={`flex items-center justify-between gap-2 text-xs font-medium rounded-lg px-2.5 py-1.5 border ${
+                className={`flex items-center justify-between gap-2 text-xs font-medium rounded-xl px-2.5 py-1.5 border ${
                   scanFeedback.ok
-                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                    : 'text-amber-900 bg-amber-50 border-amber-200'
+                    ? 'text-emerald-800 bg-emerald-50 border-emerald-300'
+                    : 'text-amber-900 bg-amber-50 border-amber-300'
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -1341,7 +1341,7 @@ export function PosTerminal({
                     onClick={() =>
                       openQuickAddProduct(scanFeedback.missingCode)
                     }
-                    className="px-2 py-0.5 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded shrink-0 whitespace-nowrap"
+                    className="px-2 py-0.5 text-[11px] font-semibold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 rounded shrink-0 whitespace-nowrap"
                   >
                     + Thêm
                   </button>
@@ -1358,10 +1358,10 @@ export function PosTerminal({
                     key={cat}
                     type="button"
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 border ${
                       active
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                        ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white border-transparent shadow-sm shadow-indigo-500/25'
+                        : 'bg-indigo-50/40 text-slate-700 border-indigo-200/70 hover:bg-indigo-50 hover:text-indigo-900'
                     }`}
                   >
                     {cat}
@@ -1373,7 +1373,7 @@ export function PosTerminal({
 
           {/* Product List / Grid — 1 col in desktop 1/3 rail, 2 col on tablet */}
           {loadingProducts ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5 lg:flex-1 lg:min-h-0 lg:overflow-y-auto content-start">
               {Array.from({ length: 6 }).map((_, i) => (
                 <div
                   key={i}
@@ -1437,7 +1437,7 @@ export function PosTerminal({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 lg:max-h-[calc(100vh-16rem)] lg:overflow-y-auto lg:pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 lg:flex-1 lg:min-h-0 lg:overflow-y-auto lg:pr-1 content-start">
               {filteredProducts.slice(0, visibleLimit).map((product) => {
                 const outOfStock = product.stock <= 0;
                 const lowStock = !outOfStock && product.stock <= product.minStock;
@@ -1455,30 +1455,38 @@ export function PosTerminal({
                     0
                   );
 
+                const expInfo = getExpiryStatus(product.expiryDate);
+                const cardTone =
+                  qtyInCartBase > 0
+                    ? 'border-fuchsia-300 border-l-fuchsia-600 bg-gradient-to-r from-violet-50/80 to-fuchsia-50/50 shadow-sm shadow-fuchsia-900/5'
+                    : expInfo.status === 'expired'
+                    ? 'border-rose-300 border-l-rose-600 bg-rose-50/50'
+                    : outOfStock
+                    ? 'border-rose-200 border-l-rose-400 bg-rose-50/25'
+                    : lowStock || expInfo.status === 'expiring_soon'
+                    ? 'border-amber-200 border-l-amber-500 bg-amber-50/35'
+                    : 'border-indigo-100 border-l-blue-600 bg-white/95 hover:border-indigo-300 hover:shadow-md hover:shadow-indigo-950/6';
+
                 return (
                   <div
                     key={product.id}
-                    className={`bg-white border rounded-xl p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${
-                      qtyInCartBase > 0
-                        ? 'border-emerald-600 bg-emerald-50/20'
-                        : 'border-slate-200'
-                    }`}
+                    className={`border border-l-4 rounded-xl p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-all ${cardTone}`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-xs sm:text-sm font-semibold text-slate-900 leading-snug line-clamp-2">
+                        <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug line-clamp-2">
                           {product.name}
                         </div>
                         <div className="text-[11px] text-slate-500 font-mono truncate mt-0.5">
                           {product.barcode}
                           {extraBarcodeCount > 0 ? ` (+${extraBarcodeCount} mã)` : ''} ·{' '}
                           <span
-                            className={`font-sans font-medium ${
+                            className={`font-sans font-semibold ${
                               outOfStock
                                 ? 'text-rose-600'
                                 : lowStock
-                                ? 'text-amber-600'
-                                : 'text-slate-500'
+                                ? 'text-amber-700'
+                                : 'text-blue-700'
                             }`}
                           >
                             {outOfStock ? (
@@ -1491,7 +1499,7 @@ export function PosTerminal({
                                     setRestockQty('10');
                                     setRestockError(null);
                                   }}
-                                  className="text-[10.5px] font-semibold text-emerald-700 hover:text-emerald-800 underline underline-offset-2"
+                                  className="text-[10.5px] font-bold text-violet-700 hover:text-fuchsia-700 underline underline-offset-2"
                                 >
                                   +Nhập
                                 </button>
@@ -1502,7 +1510,7 @@ export function PosTerminal({
                           </span>
                         </div>
                         {promoType !== 'none' && (
-                          <div className="text-[11px] font-semibold text-amber-700 truncate mt-0.5">
+                          <div className="text-[11px] font-semibold text-amber-900 bg-amber-100/90 rounded px-1.5 py-0.5 inline-block truncate max-w-full mt-1">
                             {promoType === 'free'
                               ? product.promoLabel || 'Hàng KM 0₫'
                               : promoType === 'buy_x_get_y'
@@ -1513,41 +1521,38 @@ export function PosTerminal({
                               : product.promoLabel || 'Đang giảm giá'}
                           </div>
                         )}
-                        {(product.batchNumber || product.expiryDate) && (() => {
-                          const exp = getExpiryStatus(product.expiryDate);
-                          if (exp.status === 'none' && !product.batchNumber) return null;
-                          return (
+                        {(product.batchNumber || product.expiryDate) &&
+                          (expInfo.status !== 'none' || product.batchNumber) && (
                             <div className="text-[10.5px] mt-0.5 flex flex-wrap items-center gap-x-1.5">
                               {product.batchNumber && (
-                                <span className="font-mono text-slate-400">
+                                <span className="font-mono text-slate-500">
                                   Lô {product.batchNumber}
                                 </span>
                               )}
-                              {exp.status !== 'none' && (
+                              {expInfo.status !== 'none' && (
                                 <span
-                                  className={`font-medium ${
-                                    exp.status === 'expired'
-                                      ? 'text-rose-600'
-                                      : exp.status === 'expiring_soon'
+                                  className={`font-semibold ${
+                                    expInfo.status === 'expired'
+                                      ? 'text-rose-700'
+                                      : expInfo.status === 'expiring_soon'
                                       ? 'text-amber-700'
-                                      : 'text-slate-400'
+                                      : 'text-slate-500'
                                   }`}
                                 >
-                                  {exp.label}
+                                  {expInfo.label}
                                 </span>
                               )}
                             </div>
-                          );
-                        })()}
+                          )}
                       </div>
                       {qtyInCartBase > 0 && (
-                        <span className="font-mono text-[11px] font-bold text-emerald-700 shrink-0 tabular-nums">
+                        <span className="font-mono text-[11px] font-bold text-white bg-gradient-to-r from-violet-600 to-fuchsia-600 px-2 py-0.5 rounded-full shrink-0 tabular-nums shadow-sm shadow-fuchsia-500/25">
                           +{qtyInCartBase}
                         </span>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-indigo-100/80">
                       {unitOptions.map((uo) => {
                         const showStrikethrough =
                           uo.isBase &&
@@ -1555,19 +1560,33 @@ export function PosTerminal({
                             (promoType === 'discount_price' &&
                               uo.originalPrice > uo.sellPrice)) &&
                           uo.originalPrice > 0;
+                        const btnTone =
+                          promoType === 'free'
+                            ? 'bg-amber-50 hover:bg-amber-100 border-amber-300'
+                            : !uo.isBase
+                            ? 'bg-violet-50 hover:bg-violet-100 border-violet-200'
+                            : 'bg-sky-50 hover:bg-sky-100 border-sky-200';
                         return (
                           <button
                             key={uo.key}
                             type="button"
                             onClick={() => addToCart(product, uo)}
-                            className="flex-1 min-w-[82px] min-h-[38px] px-2 py-1 bg-slate-50 hover:bg-emerald-50 border border-slate-200 hover:border-emerald-600 rounded-lg text-left transition-colors active:scale-[0.98]"
+                            className={`flex-1 min-w-[82px] min-h-[38px] px-2 py-1 border rounded-lg text-left transition-all active:scale-[0.98] ${btnTone}`}
                             title={
                               uo.barcode
                                 ? `Mã: ${uo.barcode}`
                                 : `Bán theo ${uo.unit}`
                             }
                           >
-                            <div className="text-[10.5px] text-slate-500 truncate tabular-nums leading-tight">
+                            <div
+                              className={`text-[10.5px] font-semibold truncate tabular-nums leading-tight ${
+                                promoType === 'free'
+                                  ? 'text-amber-800'
+                                  : !uo.isBase
+                                  ? 'text-violet-800'
+                                  : 'text-sky-800'
+                              }`}
+                            >
                               {uo.isBase
                                 ? uo.unit
                                 : `${uo.unit} (×${uo.conversion})`}
@@ -1576,9 +1595,9 @@ export function PosTerminal({
                               <span
                                 className={`font-mono text-xs font-bold tabular-nums ${
                                   promoType === 'free'
-                                    ? 'text-amber-700'
+                                    ? 'text-amber-800'
                                     : !uo.isBase || promoType === 'discount_price'
-                                    ? 'text-emerald-700'
+                                    ? 'text-violet-800'
                                     : 'text-slate-900'
                                 }`}
                               >
@@ -1611,27 +1630,30 @@ export function PosTerminal({
           )}
         </div>
 
-        {/* RIGHT HALF (1/2 Desktop Screen Width, Tall Scrollable Order List) */}
+        {/* RIGHT 2/3: Selling & Order Cart Panel with Luminous Sapphire → Berry Header */}
         <div
-          className={`bg-white border border-slate-200 rounded-xl flex flex-col lg:h-[calc(100vh-6.25rem)] lg:sticky lg:top-4 ${
+          className={`bg-white/95 backdrop-blur-xs border border-indigo-200/80 rounded-2xl overflow-hidden flex flex-col shadow-lg shadow-indigo-950/8 lg:h-full lg:min-h-0 ${
             mobilePane === 'catalog' ? 'hidden lg:flex' : 'flex'
           }`}
         >
-          <div className="px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+          <div className="px-4 sm:px-5 py-3 bg-gradient-to-r from-[#1D4ED8] via-[#4F46E5] to-[#A21CAF] text-white flex items-center justify-between gap-3 shrink-0 shadow-xs">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setMobilePane('catalog')}
-                className="lg:hidden p-1.5 -ml-1 text-slate-600 hover:text-slate-900 bg-slate-100 rounded-lg"
+                className="lg:hidden p-1.5 -ml-1 text-white bg-white/15 hover:bg-white/25 rounded-lg"
                 aria-label="Quay lại chọn hàng"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
+              <div className="w-8 h-8 rounded-xl bg-white/20 ring-1 ring-white/25 hidden sm:flex items-center justify-center shrink-0">
+                <ShoppingCart className="w-4 h-4 text-white" />
+              </div>
               <div>
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="text-base font-extrabold text-white leading-tight tracking-tight">
                   Đơn hàng hiện tại
                 </h2>
-                <p className="text-xs text-slate-500 tabular-nums">
+                <p className="text-xs text-blue-100 tabular-nums">
                   {cart.length} dòng · {totalItemsCount} sản phẩm
                   {promoItemsCount > 0 ? ` (${promoItemsCount} KM)` : ''}
                 </p>
@@ -1647,7 +1669,7 @@ export function PosTerminal({
                 }}
                 title="Quét mã vạch bằng Camera"
                 aria-label="Quét mã vạch bằng Camera"
-                className="lg:hidden w-9 h-9 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center justify-center shrink-0"
+                className="lg:hidden w-9 h-9 text-white bg-white/15 hover:bg-white/25 rounded-lg inline-flex items-center justify-center shrink-0"
               >
                 <Camera className="w-4 h-4" />
               </button>
@@ -1660,7 +1682,7 @@ export function PosTerminal({
                     setAmountPaidInput('');
                     setCheckoutError(null);
                   }}
-                  className="text-xs font-medium text-rose-600 hover:text-rose-700 px-2.5 py-1.5 rounded-lg hover:bg-rose-50 transition-colors whitespace-nowrap shrink-0"
+                  className="text-xs font-bold text-white bg-rose-500/90 hover:bg-rose-500 px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0 shadow-xs"
                 >
                   Xóa giỏ
                 </button>
@@ -1669,19 +1691,22 @@ export function PosTerminal({
           </div>
 
           {/* Spacious Tall Cart Items List (flex-1 takes maximum vertical room) */}
-          <div className="flex-1 min-h-[220px] overflow-y-auto divide-y divide-slate-100 px-4 sm:px-5">
+          <div className="flex-1 min-h-[220px] lg:min-h-0 overflow-y-auto divide-y divide-indigo-100/70">
             {cart.length === 0 ? (
-              <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center space-y-2 py-8">
-                <p className="text-sm font-medium text-slate-700">
+              <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center space-y-2.5 py-8 px-4 bg-[radial-gradient(circle_at_center,_#eef2ff_0%,_#ffffff_70%)]">
+                <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-100 via-indigo-100 to-fuchsia-100 border border-indigo-200/80 text-indigo-600 flex items-center justify-center shadow-sm">
+                  <ShoppingCart className="w-7 h-7" />
+                </div>
+                <p className="text-sm font-bold text-indigo-950">
                   Chưa có sản phẩm nào trong đơn
                 </p>
-                <p className="text-xs text-slate-400 max-w-xs">
+                <p className="text-xs text-slate-500 max-w-xs">
                   Chọn mặt hàng ở bên trái, quét mã vạch USB hoặc dùng Camera để thêm nhanh vào đơn.
                 </p>
                 <button
                   type="button"
                   onClick={() => setMobilePane('catalog')}
-                  className="lg:hidden mt-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 rounded-lg"
+                  className="lg:hidden mt-2 px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-fuchsia-600 rounded-xl shadow-sm"
                 >
                   + Chọn mặt hàng ngay
                 </button>
@@ -1709,18 +1734,34 @@ export function PosTerminal({
                 )?.key;
                 const baseUnitLabel =
                   catalogProduct?.unit || item.baseUnitName || item.unit;
+                const isPackRow = item.unitConversion > 1;
+                const rowTone = item.isPromo
+                  ? 'bg-amber-50/60 hover:bg-amber-50'
+                  : isPackRow
+                  ? 'bg-violet-50/55 hover:bg-violet-50/90'
+                  : idx % 2 === 1
+                  ? 'bg-indigo-50/35 hover:bg-sky-50/60'
+                  : 'bg-white hover:bg-sky-50/50';
 
                 return (
                   <div
                     key={item.lineKey}
-                    className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
+                    className={`px-4 sm:px-5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 transition-colors ${rowTone}`}
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-baseline gap-1.5">
-                        <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
-                          {idx + 1}.
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-5 h-5 rounded-full font-mono text-[11px] font-bold inline-flex items-center justify-center shrink-0 tabular-nums ${
+                            item.isPromo
+                              ? 'bg-amber-300 text-amber-950'
+                              : isPackRow
+                              ? 'bg-gradient-to-br from-violet-600 to-fuchsia-600 text-white shadow-xs'
+                              : 'bg-gradient-to-br from-blue-500 to-indigo-600 text-white'
+                          }`}
+                        >
+                          {idx + 1}
                         </span>
-                        <span className="text-sm font-medium text-slate-900 leading-snug truncate">
+                        <span className="text-sm font-semibold text-slate-900 leading-snug truncate">
                           {item.name}
                         </span>
                         {item.isPromo && (
@@ -1775,7 +1816,7 @@ export function PosTerminal({
                             }}
                             title="Chọn đơn vị bán (Hộp / Vỉ / Thùng)"
                             aria-label="Chọn đơn vị bán"
-                            className="font-sans h-6 px-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md focus:outline-none focus:border-emerald-600 cursor-pointer"
+                            className="font-sans h-6 px-1.5 text-[11px] font-semibold text-sky-900 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-md focus:outline-none focus:border-emerald-600 cursor-pointer"
                           >
                             {configuredUnits.map((u) => (
                               <option key={u.key} value={u.key}>
@@ -1796,29 +1837,29 @@ export function PosTerminal({
                           type="button"
                           onClick={() => openCartUnitEditor(item)}
                           title="Đổi loại đơn vị (Thùng / Hộp) hoặc nhập số lượng quy đổi"
-                          className="font-sans h-6 px-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors whitespace-nowrap"
+                          className="font-sans h-6 px-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md transition-colors whitespace-nowrap"
                         >
                           <ArrowLeftRight className="w-3 h-3" />
                           <span>Đổi ĐVT</span>
                         </button>
 
                         {item.unitConversion > 1 && (
-                          <span className="font-sans text-[11px] font-medium text-slate-500">
+                          <span className="font-sans text-[11px] font-semibold text-emerald-700">
                             · Xuất {formatNumber(totalBaseNeeded)} {baseUnitLabel}
                           </span>
                         )}
                         {item.promoLabel && (
-                          <span className="font-sans text-[11px] text-amber-700 font-medium">
+                          <span className="font-sans text-[11px] text-amber-800 font-medium">
                             · {item.promoLabel}
                           </span>
                         )}
                         {giftQty > 0 && (
-                          <span className="font-sans text-[11px] text-amber-700 font-semibold">
+                          <span className="font-sans text-[11px] text-amber-800 font-semibold">
                             · + Tặng {giftQty} {baseUnitLabel} (0₫)
                           </span>
                         )}
                         {overStock && (
-                          <span className="text-amber-600 font-sans">
+                          <span className="text-rose-600 font-sans font-semibold">
                             · Xuất {totalBaseNeeded} &gt; tồn ({item.availableStock})
                           </span>
                         )}
@@ -1826,13 +1867,13 @@ export function PosTerminal({
                     </div>
 
                     <div className="flex items-center justify-between sm:justify-end gap-2.5 pl-4 sm:pl-0 shrink-0">
-                      <div className="inline-flex items-center border border-slate-200 rounded-lg bg-slate-50">
+                      <div className="inline-flex items-center border border-slate-300 rounded-lg bg-white overflow-hidden">
                         <button
                           type="button"
                           onClick={() =>
                             updateCartQty(item.lineKey, item.qty - 1)
                           }
-                          className="w-7 h-7 flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-l-lg"
+                          className="w-7 h-7 flex items-center justify-center text-slate-600 hover:text-rose-600 hover:bg-rose-50 transition-colors"
                           aria-label="Giảm số lượng"
                         >
                           <Minus className="w-3 h-3" />
@@ -1848,21 +1889,29 @@ export function PosTerminal({
                               Math.max(1, Number(e.target.value) || 1)
                             )
                           }
-                          className="w-11 h-7 text-center text-xs font-mono font-semibold text-slate-900 bg-white border-x border-slate-200 focus:outline-none tabular-nums"
+                          className="w-11 h-7 text-center text-xs font-mono font-bold text-slate-900 bg-white border-x border-slate-200 focus:outline-none focus:bg-sky-50 tabular-nums"
                         />
                         <button
                           type="button"
                           onClick={() =>
                             updateCartQty(item.lineKey, item.qty + 1)
                           }
-                          className="w-7 h-7 flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-r-lg"
+                          className="w-7 h-7 flex items-center justify-center text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition-colors"
                           aria-label="Tăng số lượng"
                         >
                           <Plus className="w-3 h-3" />
                         </button>
                       </div>
 
-                      <div className="w-24 text-right font-mono text-sm font-bold text-slate-900 tabular-nums">
+                      <div
+                        className={`w-24 text-right font-mono text-sm font-bold tabular-nums ${
+                          item.isPromo
+                            ? 'text-amber-700'
+                            : isPackRow
+                            ? 'text-emerald-800'
+                            : 'text-slate-900'
+                        }`}
+                      >
                         {item.isPromo
                           ? '0 ₫'
                           : formatVND(item.sellPrice * item.qty)}
@@ -1871,7 +1920,7 @@ export function PosTerminal({
                       <button
                         type="button"
                         onClick={() => updateCartQty(item.lineKey, 0)}
-                        className="p-1 text-slate-400 hover:text-rose-600 transition-colors"
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-md transition-colors"
                         aria-label={`Xóa ${item.name}`}
                       >
                         <Trash2 className="w-4 h-4" />
@@ -1883,19 +1932,19 @@ export function PosTerminal({
             )}
           </div>
 
-          {/* Compact 2-Column Payment Footer so Cart List stays spacious */}
-          <div className="p-4 border-t border-slate-200 bg-slate-50/70 rounded-b-xl space-y-3 shrink-0">
+          {/* Harmonized Sapphire & Berry 2-Column Payment Footer */}
+          <div className="p-4 border-t-2 border-indigo-200/80 bg-gradient-to-b from-slate-50/90 to-indigo-50/70 space-y-3 shrink-0">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
               {/* Left Payment Col: Totals & Method Toggle */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between text-xs text-slate-600">
+                <div className="flex items-center justify-between text-xs text-slate-700">
                   <span>Tạm tính ({totalItemsCount} SP)</span>
                   <span className="font-mono font-semibold text-slate-900 tabular-nums">
                     {formatVND(subtotal)}
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-700">
                   <span>Giảm giá (₫)</span>
                   <input
                     type="text"
@@ -1905,42 +1954,42 @@ export function PosTerminal({
                       setDiscountInput(e.target.value.replace(/[^\d]/g, ''))
                     }
                     placeholder="0"
-                    className="w-28 h-8 px-2.5 text-right font-mono text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 tabular-nums"
+                    className="w-28 h-8 px-2.5 text-right font-mono text-xs font-semibold text-amber-800 bg-white border border-amber-300 rounded-lg focus:outline-none focus:border-amber-500 tabular-nums"
                   />
                 </div>
 
-                <div className="pt-1.5 border-t border-slate-200 flex items-baseline justify-between">
-                  <span className="text-sm font-semibold text-slate-900">
+                <div className="bg-white border-2 border-indigo-500/70 rounded-xl px-3.5 py-2 flex items-baseline justify-between shadow-sm shadow-indigo-900/5">
+                  <span className="text-sm font-bold text-indigo-950">
                     Khách phải trả
                   </span>
-                  <span className="font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                  <span className="font-mono text-2xl font-extrabold bg-gradient-to-r from-blue-700 via-indigo-700 to-fuchsia-700 bg-clip-text text-transparent tabular-nums">
                     {formatVND(total)}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-200/70 rounded-lg">
+                <div className="grid grid-cols-2 gap-1.5 p-1 bg-indigo-100/80 rounded-xl">
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('cash')}
-                    className={`h-8 inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    className={`h-8 inline-flex items-center justify-center gap-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap ${
                       paymentMethod === 'cash'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-sm'
+                        : 'text-indigo-900/75 hover:bg-white/70'
                     }`}
                   >
-                    <Banknote className="w-3.5 h-3.5 text-emerald-600" />
+                    <Banknote className="w-3.5 h-3.5" />
                     Tiền mặt
                   </button>
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('transfer')}
-                    className={`h-8 inline-flex items-center justify-center gap-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    className={`h-8 inline-flex items-center justify-center gap-1.5 text-xs font-bold rounded-lg transition-all whitespace-nowrap ${
                       paymentMethod === 'transfer'
-                        ? 'bg-white text-slate-900 shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white shadow-sm'
+                        : 'text-indigo-900/75 hover:bg-white/70'
                     }`}
                   >
-                    <QrCode className="w-3.5 h-3.5 text-emerald-600" />
+                    <QrCode className="w-3.5 h-3.5" />
                     Chuyển khoản
                   </button>
                 </div>
@@ -1949,11 +1998,11 @@ export function PosTerminal({
               {/* Right Payment Col: Cash Denominations OR VietQR */}
               <div>
                 {paymentMethod === 'cash' ? (
-                  <div className="space-y-2">
+                  <div className="bg-white border border-indigo-200/80 rounded-xl p-3 space-y-2 shadow-xs">
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor="customer-cash-input"
-                        className="text-xs font-medium text-slate-600 shrink-0"
+                        className="text-xs font-semibold text-slate-700 shrink-0"
                       >
                         Khách đưa
                       </label>
@@ -1968,7 +2017,7 @@ export function PosTerminal({
                           )
                         }
                         placeholder={String(total)}
-                        className="w-32 h-8 px-2.5 text-right font-mono text-sm font-semibold bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 tabular-nums"
+                        className="w-32 h-8 px-2.5 text-right font-mono text-sm font-bold text-indigo-900 bg-indigo-50/70 border border-indigo-300 rounded-lg focus:outline-none focus:bg-white focus:border-violet-600 tabular-nums"
                       />
                     </div>
 
@@ -1976,7 +2025,7 @@ export function PosTerminal({
                       <button
                         type="button"
                         onClick={() => setAmountPaidInput(String(total))}
-                        className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-200 hover:border-emerald-600 hover:text-emerald-700 rounded-md whitespace-nowrap"
+                        className="px-2 py-1 text-[11px] font-bold text-violet-800 bg-violet-50 border border-violet-300 hover:bg-violet-100 rounded-md whitespace-nowrap"
                       >
                         Vừa đủ
                       </button>
@@ -1985,25 +2034,35 @@ export function PosTerminal({
                           key={val}
                           type="button"
                           onClick={() => setAmountPaidInput(String(val))}
-                          className="px-2 py-1 text-[11px] font-mono font-medium bg-white border border-slate-200 hover:border-emerald-600 hover:text-emerald-700 rounded-md tabular-nums whitespace-nowrap"
+                          className="px-2 py-1 text-[11px] font-mono font-semibold text-slate-800 bg-white border border-indigo-200 hover:bg-indigo-50 hover:border-indigo-400 rounded-md tabular-nums whitespace-nowrap"
                         >
                           {val / 1000}k
                         </button>
                       ))}
                     </div>
 
-                    <div className="flex items-center justify-between text-xs pt-1">
-                      <span className="text-slate-600">Tiền thừa trả khách</span>
-                      <span className="font-mono text-sm font-bold text-slate-900 tabular-nums">
+                    <div
+                      className={`flex items-center justify-between text-xs rounded-lg px-2.5 py-1.5 border ${
+                        changeDue > 0
+                          ? 'bg-amber-50 border-amber-300 text-amber-900'
+                          : 'bg-slate-50 border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      <span className="font-medium">Tiền thừa trả khách</span>
+                      <span
+                        className={`font-mono text-sm font-bold tabular-nums ${
+                          changeDue > 0 ? 'text-amber-800' : 'text-slate-900'
+                        }`}
+                      >
                         {formatVND(changeDue)}
                       </span>
                     </div>
                   </div>
                 ) : (
-                  <div className="bg-white border border-slate-200 rounded-xl p-2.5">
+                  <div className="bg-white border border-indigo-200/80 rounded-xl p-2.5 shadow-xs">
                     {transferQrPayload ? (
                       <div className="flex items-center gap-3">
-                        <div className="border border-slate-200 rounded-lg p-1 bg-white shrink-0">
+                        <div className="border border-indigo-200 rounded-lg p-1 bg-white shrink-0">
                           <QrCodeSvg value={transferQrPayload} size={88} />
                         </div>
                         <div className="min-w-0 space-y-0.5 text-[11px]">
@@ -2020,7 +2079,7 @@ export function PosTerminal({
                               {store.bankAccountName}
                             </div>
                           )}
-                          <div className="font-mono font-bold text-emerald-700 tabular-nums">
+                          <div className="font-mono font-bold text-indigo-700 tabular-nums">
                             {formatVND(total)}
                           </div>
                         </div>
@@ -2032,7 +2091,7 @@ export function PosTerminal({
                           <button
                             type="button"
                             onClick={onOpenSettings}
-                            className="text-emerald-700 font-semibold hover:underline"
+                            className="text-indigo-700 font-semibold hover:underline"
                           >
                             Cài đặt ngân hàng ngay →
                           </button>
@@ -2056,7 +2115,7 @@ export function PosTerminal({
                   type="checkbox"
                   checked={autoPrint}
                   onChange={(e) => setAutoPrint(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                  className="w-4 h-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
                 />
                 <span>Tự động in hóa đơn</span>
               </label>
@@ -2065,7 +2124,7 @@ export function PosTerminal({
                 type="button"
                 onClick={handleCheckout}
                 disabled={cart.length === 0 || submitting}
-                className="sm:min-w-[230px] h-11 inline-flex items-center justify-center gap-2 px-5 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-500 rounded-xl transition-colors whitespace-nowrap"
+                className="sm:min-w-[230px] h-11 inline-flex items-center justify-center gap-2 px-5 text-sm font-bold text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-fuchsia-600 hover:from-blue-500 hover:via-indigo-500 hover:to-fuchsia-500 disabled:from-slate-300 disabled:via-slate-300 disabled:to-slate-300 disabled:text-slate-500 rounded-xl transition-all whitespace-nowrap shadow-lg shadow-indigo-500/30 disabled:shadow-none"
               >
                 <Printer className="w-4 h-4" />
                 {submitting
@@ -2081,19 +2140,19 @@ export function PosTerminal({
 
       {/* Mobile Sticky Bottom Checkout Summary Bar (visible only on mobile when browsing catalog with items in cart) */}
       {mobilePane === 'catalog' && cart.length > 0 && (
-        <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-slate-900 text-white px-4 py-2.5 border-t border-slate-800 flex items-center justify-between gap-3">
+        <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-gradient-to-r from-[#0A1D4D] via-[#312E81] to-[#6D28D9] text-white px-4 py-2.5 border-t border-fuchsia-400/30 flex items-center justify-between gap-3 shadow-lg">
           <div className="min-w-0">
-            <div className="text-[11px] text-slate-300 tabular-nums">
+            <div className="text-[11px] text-cyan-100/85 tabular-nums">
               {totalItemsCount} sản phẩm trong đơn
             </div>
-            <div className="font-mono text-base font-bold text-emerald-400 tabular-nums">
+            <div className="font-mono text-base font-extrabold text-amber-300 tabular-nums">
               {formatVND(total)}
             </div>
           </div>
           <button
             type="button"
             onClick={() => setMobilePane('cart')}
-            className="h-10 px-4 inline-flex items-center gap-1.5 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg whitespace-nowrap shrink-0"
+            className="h-10 px-4 inline-flex items-center gap-1.5 text-xs font-bold text-white bg-gradient-to-r from-blue-500 via-violet-500 to-pink-500 rounded-xl whitespace-nowrap shrink-0 shadow-md ring-1 ring-white/25"
           >
             <ShoppingCart className="w-4 h-4" />
             Xem đơn &amp; Tính tiền
