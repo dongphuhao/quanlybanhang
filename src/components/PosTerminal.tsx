@@ -108,6 +108,8 @@ export function PosTerminal({
   const [selectedCategory, setSelectedCategory] = useState<string>('Tất cả');
   const [visibleLimit, setVisibleLimit] = useState(60);
   const [cart, setCart] = useState<CartItem[]>([]);
+  const cartRef = useRef<CartItem[]>([]);
+  cartRef.current = cart;
   const [discountInput, setDiscountInput] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
   const [amountPaidInput, setAmountPaidInput] = useState<string>('');
@@ -259,6 +261,125 @@ export function PosTerminal({
     total,
   ]);
 
+  const buildStandardCartLine = (
+    product: Product,
+    unitOpt: NormalizedUnitOption,
+    qty: number
+  ): CartItem => {
+    const effectiveMode: SellUnitMode = unitOpt.isBase ? 'base' : 'pack';
+    const conversion = Math.max(1, unitOpt.conversion);
+    const unitLabel = unitOpt.isBase
+      ? unitOpt.unit
+      : `${unitOpt.unit} (${conversion} ${product.unit})`;
+    const promoType: PromoType = product.promoType ?? 'none';
+    const isPromo = promoType === 'free';
+    const clampedQty = Math.min(9999, Math.max(1, Math.round(qty)));
+
+    return {
+      lineKey: `${product.id}__${unitOpt.key}`,
+      productId: product.id,
+      isPromo,
+      sellMode: effectiveMode,
+      unitConversion: conversion,
+      barcode: unitOpt.barcode || product.barcode,
+      name: product.name,
+      unit: unitLabel,
+      baseUnitName: product.unit,
+      costPrice: product.costPrice * conversion,
+      originalPrice: unitOpt.originalPrice,
+      sellPrice: isPromo ? 0 : unitOpt.sellPrice,
+      qty: clampedQty,
+      giftQty: computeGiftQty(
+        clampedQty,
+        promoType,
+        product.promoBuyQty,
+        product.promoGiftQty,
+        effectiveMode
+      ),
+      promoType,
+      promoBuyQty: product.promoBuyQty,
+      promoGiftQty: product.promoGiftQty,
+      promoLabel: product.promoLabel,
+      availableStock: product.stock,
+    };
+  };
+
+  const getAutoPackUnits = (product: Product): NormalizedUnitOption[] => {
+    if ((product.promoType ?? 'none') === 'free') return [];
+    const units = getProductUnits(product);
+    const base = units.find((u) => u.isBase);
+    if (!base) return [];
+    const candidates = units.filter(
+      (u) => !u.isBase && u.conversion > 1 && u.sellPrice > 0
+    );
+    if (candidates.length === 0) return [];
+    const maxConv = Math.max(...candidates.map((u) => u.conversion));
+    // Promote into the largest pack unit (e.g. Thùng) and any intermediate unit cheaper than retail sum
+    return candidates
+      .filter(
+        (u) =>
+          u.conversion === maxConv || u.sellPrice < base.sellPrice * u.conversion
+      )
+      .sort((a, b) => b.conversion - a.conversion);
+  };
+
+  const applyAutoPackForProduct = (
+    prevCart: CartItem[],
+    product: Product,
+    totalBaseQty: number
+  ): { nextCart: CartItem[]; note: string | null } => {
+    const units = getProductUnits(product);
+    const baseUnit = units.find((u) => u.isBase);
+    const packUnits = getAutoPackUnits(product);
+    const isStandardLine = (c: CartItem) =>
+      c.productId === product.id &&
+      !c.isCustom &&
+      c.lineKey.startsWith(`${product.id}__`) &&
+      !c.lineKey.startsWith(`${product.id}__custom_`);
+
+    if (!baseUnit || packUnits.length === 0 || totalBaseQty <= 0) {
+      return { nextCart: prevCart, note: null };
+    }
+
+    let remaining = Math.round(totalBaseQty);
+    const newLines: CartItem[] = [];
+    const parts: string[] = [];
+
+    for (const pack of packUnits) {
+      if (remaining >= pack.conversion) {
+        const count = Math.floor(remaining / pack.conversion);
+        remaining -= count * pack.conversion;
+        newLines.push(buildStandardCartLine(product, pack, count));
+        parts.push(`${count} ${pack.unit}`);
+      }
+    }
+
+    if (remaining > 0) {
+      newLines.push(buildStandardCartLine(product, baseUnit, remaining));
+      parts.push(`${remaining} ${baseUnit.unit}`);
+    }
+
+    const firstIdx = prevCart.findIndex(isStandardLine);
+    const withoutOld = prevCart.filter((c) => !isStandardLine(c));
+    if (withoutOld.length + newLines.length > FIELD_LIMITS.INVOICE_ITEMS_MAX) {
+      return { nextCart: prevCart, note: null };
+    }
+
+    const insertAt = firstIdx >= 0 ? Math.min(firstIdx, withoutOld.length) : withoutOld.length;
+    const nextCart = [
+      ...withoutOld.slice(0, insertAt),
+      ...newLines,
+      ...withoutOld.slice(insertAt),
+    ];
+
+    const hasPackLine = newLines.some((l) => l.sellMode === 'pack');
+    const note = hasPackLine
+      ? `Tự quy đổi ${formatNumber(totalBaseQty)} ${baseUnit.unit} → ${parts.join(' + ')}`
+      : null;
+
+    return { nextCart, note };
+  };
+
   const addToCart = (
     product: Product,
     unitOption?: NormalizedUnitOption
@@ -266,32 +387,49 @@ export function PosTerminal({
     setCheckoutError(null);
     const units = getProductUnits(product);
     const chosen = unitOption ?? units[0];
-    const effectiveMode: SellUnitMode = chosen.isBase ? 'base' : 'pack';
-    const conversion = chosen.conversion;
-    const unitLabel = chosen.isBase
-      ? chosen.unit
-      : `${chosen.unit} (${conversion} ${product.unit})`;
+    const isStandardLine = (c: CartItem) =>
+      c.productId === product.id &&
+      !c.isCustom &&
+      c.lineKey.startsWith(`${product.id}__`) &&
+      !c.lineKey.startsWith(`${product.id}__custom_`);
 
-    const promoType: PromoType = product.promoType ?? 'none';
-    const isPromo = promoType === 'free';
-    const originalPrice = chosen.originalPrice;
-    const unitSellPrice = isPromo ? 0 : chosen.sellPrice;
+    const packUnits = getAutoPackUnits(product);
+
+    if (packUnits.length > 0 && chosen.isBase) {
+      const latestCart = cartRef.current;
+      const currentTotalBase = latestCart
+        .filter(isStandardLine)
+        .reduce((sum, c) => sum + c.qty * c.unitConversion, 0);
+      const nextTotalBase = currentTotalBase + chosen.conversion;
+      const smallestPackConv = Math.min(
+        ...packUnits.map((u) => u.conversion)
+      );
+
+      if (nextTotalBase >= smallestPackConv) {
+        const { nextCart, note } = applyAutoPackForProduct(
+          latestCart,
+          product,
+          nextTotalBase
+        );
+        if (nextCart !== latestCart) {
+          cartRef.current = nextCart;
+          setCart(nextCart);
+          if (note) {
+            setScanFeedback({ ok: true, text: note });
+          }
+          return;
+        }
+      }
+    }
+
     const lineKey = `${product.id}__${chosen.key}`;
-
     setCart((prev) => {
       const existing = prev.find((c) => c.lineKey === lineKey);
       if (existing) {
         const nextQty = existing.qty + 1;
-        const nextGiftQty = computeGiftQty(
-          nextQty,
-          promoType,
-          product.promoBuyQty,
-          product.promoGiftQty,
-          effectiveMode
-        );
         return prev.map((c) =>
           c.lineKey === lineKey
-            ? { ...c, qty: nextQty, giftQty: nextGiftQty }
+            ? buildStandardCartLine(product, chosen, nextQty)
             : c
         );
       }
@@ -302,38 +440,7 @@ export function PosTerminal({
         return prev;
       }
 
-      const initialGiftQty = computeGiftQty(
-        1,
-        promoType,
-        product.promoBuyQty,
-        product.promoGiftQty,
-        effectiveMode
-      );
-
-      return [
-        ...prev,
-        {
-          lineKey,
-          productId: product.id,
-          isPromo,
-          sellMode: effectiveMode,
-          unitConversion: conversion,
-          barcode: chosen.barcode || product.barcode,
-          name: product.name,
-          unit: unitLabel,
-          baseUnitName: product.unit,
-          costPrice: product.costPrice * conversion,
-          originalPrice,
-          sellPrice: unitSellPrice,
-          qty: 1,
-          giftQty: initialGiftQty,
-          promoType,
-          promoBuyQty: product.promoBuyQty,
-          promoGiftQty: product.promoGiftQty,
-          promoLabel: product.promoLabel,
-          availableStock: product.stock,
-        },
-      ];
+      return [...prev, buildStandardCartLine(product, chosen, 1)];
     });
   };
 
@@ -594,6 +701,54 @@ export function PosTerminal({
       return;
     }
     const clampedQty = Math.min(9999, Math.round(nextQty));
+    const latestCart = cartRef.current;
+    const targetItem = latestCart.find((c) => c.lineKey === lineKey);
+    if (
+      targetItem &&
+      !targetItem.isCustom &&
+      targetItem.sellMode === 'base' &&
+      targetItem.lineKey.startsWith(`${targetItem.productId}__`) &&
+      !targetItem.lineKey.startsWith(`${targetItem.productId}__custom_`)
+    ) {
+      const catalogProduct = products.find(
+        (p) => p.id === targetItem.productId
+      );
+      if (catalogProduct) {
+        const packUnits = getAutoPackUnits(catalogProduct);
+        if (packUnits.length > 0) {
+          const otherStandardBase = latestCart
+            .filter(
+              (c) =>
+                c.lineKey !== lineKey &&
+                c.productId === catalogProduct.id &&
+                !c.isCustom &&
+                c.lineKey.startsWith(`${catalogProduct.id}__`) &&
+                !c.lineKey.startsWith(`${catalogProduct.id}__custom_`)
+            )
+            .reduce((sum, c) => sum + c.qty * c.unitConversion, 0);
+          const smallestPackConv = Math.min(
+            ...packUnits.map((u) => u.conversion)
+          );
+          if (clampedQty >= smallestPackConv) {
+            const totalBase = otherStandardBase + clampedQty;
+            const { nextCart, note } = applyAutoPackForProduct(
+              latestCart,
+              catalogProduct,
+              totalBase
+            );
+            if (nextCart !== latestCart) {
+              cartRef.current = nextCart;
+              setCart(nextCart);
+              if (note) {
+                setScanFeedback({ ok: true, text: note });
+              }
+              return;
+            }
+          }
+        }
+      }
+    }
+
     setCart((prev) =>
       prev.map((c) =>
         c.lineKey === lineKey
