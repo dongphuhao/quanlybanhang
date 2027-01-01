@@ -177,8 +177,7 @@ export default function App() {
     const path = `stores/${uid}/products`;
     const q = query(
       collection(db, 'stores', uid, 'products'),
-      where('ownerId', '==', uid),
-      limit(250)
+      where('ownerId', '==', uid)
     );
     const unsub = onSnapshot(
       q,

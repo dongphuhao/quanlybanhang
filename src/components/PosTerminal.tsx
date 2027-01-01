@@ -99,6 +99,7 @@ export function PosTerminal({
 }: PosTerminalProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('Tất cả');
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const [cart, setCart] = useState<CartItem[]>([]);
   const [discountInput, setDiscountInput] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
@@ -113,6 +114,10 @@ export function PosTerminal({
 
   // Mobile/Tablet view switcher so Cart is never pushed down off-screen
   const [mobilePane, setMobilePane] = useState<'catalog' | 'cart'>('catalog');
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [searchQuery, selectedCategory]);
   const [showCameraScanner, setShowCameraScanner] = useState(false);
 
   // Quick custom item modal (retail only; 0₫ promo items are configured in Inventory)
@@ -758,7 +763,7 @@ export function PosTerminal({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 lg:max-h-[calc(100vh-14.5rem)] lg:overflow-y-auto lg:pr-1">
-              {filteredProducts.map((product) => {
+              {filteredProducts.slice(0, visibleLimit).map((product) => {
                 const outOfStock = product.stock <= 0;
                 const lowStock = !outOfStock && product.stock <= product.minStock;
                 const unitOptions = getProductUnits(product);
@@ -878,6 +883,16 @@ export function PosTerminal({
                   </div>
                 );
               })}
+              {filteredProducts.length > visibleLimit && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + 60)}
+                  className="sm:col-span-2 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition-colors tabular-nums"
+                >
+                  Xem thêm ({formatNumber(filteredProducts.length - visibleLimit)}{' '}
+                  mặt hàng còn lại)
+                </button>
+              )}
             </div>
           )}
         </div>

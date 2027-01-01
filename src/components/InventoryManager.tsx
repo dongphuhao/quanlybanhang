@@ -3,7 +3,11 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -86,6 +90,8 @@ export function InventoryManager({
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('Tất cả');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
+  const [catalogPage, setCatalogPage] = useState(1);
+  const CATALOG_PAGE_SIZE = 100;
 
   // Camera scanner mode for inventory ('search' | 'form' | 'unit:<idx>' | null)
   const [cameraMode, setCameraMode] = useState<string | null>(null);
@@ -141,6 +147,7 @@ export function InventoryManager({
   const [excelSuccessNotice, setExcelSuccessNotice] = useState<string | null>(
     null
   );
+  const [excelActionError, setExcelActionError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastExcelFileRef = useRef<File | null>(null);
 
@@ -152,6 +159,7 @@ export function InventoryManager({
   const [showClearAllModal, setShowClearAllModal] = useState(false);
   const [clearConfirmText, setClearConfirmText] = useState('');
   const [clearingAll, setClearingAll] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
   const [clearProgress, setClearProgress] = useState<{
     done: number;
     total: number;
@@ -201,6 +209,31 @@ export function InventoryManager({
       return matchesProductSearch(p, q);
     });
   }, [products, searchQuery, categoryFilter, stockFilter]);
+
+  const totalCatalogPages = Math.max(
+    1,
+    Math.ceil(filteredProducts.length / CATALOG_PAGE_SIZE)
+  );
+  const safeCatalogPage = Math.min(catalogPage, totalCatalogPages);
+  const catalogStartIdx = (safeCatalogPage - 1) * CATALOG_PAGE_SIZE;
+  const paginatedProducts = useMemo(
+    () =>
+      filteredProducts.slice(
+        catalogStartIdx,
+        catalogStartIdx + CATALOG_PAGE_SIZE
+      ),
+    [filteredProducts, catalogStartIdx]
+  );
+
+  const excelStats = useMemo(() => {
+    let newCount = 0;
+    let updateCount = 0;
+    for (const r of excelRows) {
+      if (r.matchedProductId) updateCount += 1;
+      else newCount += 1;
+    }
+    return { newCount, updateCount };
+  }, [excelRows]);
 
   const toggleSelectId = (id: string) => {
     setSelectedIds((prev) =>
@@ -573,36 +606,64 @@ export function InventoryManager({
     }
   };
 
+  const formatBatchError = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (raw.includes('permission-denied') || raw.includes('PERMISSION_DENIED')) {
+      return 'Không có quyền xóa dữ liệu kho. Vui lòng đăng xuất rồi đăng nhập lại bằng tài khoản chủ cửa hàng.';
+    }
+    if (raw.includes('offline') || raw.includes('network')) {
+      return 'Mất kết nối mạng khi thao tác với dữ liệu kho. Vui lòng kiểm tra mạng và thử lại.';
+    }
+    return `Không thể hoàn tất thao tác: ${raw}`;
+  };
+
+  const deleteAllStoreProducts = async (
+    onProgress?: (deletedSoFar: number) => void
+  ): Promise<number> => {
+    const productsCol = collection(db, 'stores', storeId, 'products');
+    const q = query(productsCol, where('ownerId', '==', storeId), limit(200));
+    let totalDeleted = 0;
+
+    while (totalDeleted < 50_000) {
+      const snap = await getDocs(q);
+      if (snap.empty) break;
+
+      const batch = writeBatch(db);
+      for (const docSnap of snap.docs) {
+        batch.delete(docSnap.ref);
+      }
+      await batch.commit();
+      totalDeleted += snap.size;
+      onProgress?.(totalDeleted);
+    }
+
+    return totalDeleted;
+  };
+
   const handleConfirmExcelImport = async () => {
     if (excelRows.length === 0 || importingExcel) return;
     const isReplace = excelImportMode === 'replace';
     if (isReplace && products.length > 0 && !confirmReplaceExcel) return;
 
     setImportingExcel(true);
-    const path = `stores/${storeId}/products`;
-    const deletedCount = isReplace ? products.length : 0;
+    setExcelActionError(null);
+    let actualDeletedCount = 0;
 
     try {
-      if (isReplace && products.length > 0) {
-        const targets = [...products];
-        setExcelImportStatus(
-          `Đang xóa ${formatNumber(targets.length)} mặt hàng cũ...`
-        );
-        const DELETE_CHUNK = 400;
-        for (let i = 0; i < targets.length; i += DELETE_CHUNK) {
-          const chunk = targets.slice(i, i + DELETE_CHUNK);
-          const batch = writeBatch(db);
-          for (const item of chunk) {
-            batch.delete(doc(db, 'stores', storeId, 'products', item.id));
-          }
-          await batch.commit();
-        }
+      if (isReplace) {
+        setExcelImportStatus('Đang xóa toàn bộ mặt hàng cũ trong kho...');
+        actualDeletedCount = await deleteAllStoreProducts((done) => {
+          setExcelImportStatus(
+            `Đang xóa mặt hàng cũ (${formatNumber(done)})...`
+          );
+        });
       }
 
       setExcelImportStatus(
-        `Đang nhập ${formatNumber(excelRows.length)} mặt hàng mới...`
+        `Đang nhập 0 / ${formatNumber(excelRows.length)} mặt hàng mới...`
       );
-      const CHUNK_SIZE = 150;
+      const CHUNK_SIZE = 200;
+      let importedSoFar = 0;
       for (let i = 0; i < excelRows.length; i += CHUNK_SIZE) {
         const chunk = excelRows.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(db);
@@ -707,11 +768,15 @@ export function InventoryManager({
         }
 
         await batch.commit();
+        importedSoFar += chunk.length;
+        setExcelImportStatus(
+          `Đang nhập ${formatNumber(importedSoFar)} / ${formatNumber(excelRows.length)} mặt hàng...`
+        );
       }
 
-      if (isReplace && deletedCount > 0) {
+      if (isReplace && actualDeletedCount > 0) {
         setExcelSuccessNotice(
-          `Đã xóa ${formatNumber(deletedCount)} mặt hàng cũ và nhập mới thành công ${formatNumber(excelRows.length)} mặt hàng từ Excel.`
+          `Đã xóa ${formatNumber(actualDeletedCount)} mặt hàng cũ và nhập mới thành công ${formatNumber(excelRows.length)} mặt hàng từ Excel.`
         );
         setSelectedIds([]);
       } else {
@@ -727,7 +792,8 @@ export function InventoryManager({
       setConfirmReplaceExcel(false);
       lastExcelFileRef.current = null;
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, path);
+      console.error('Excel import failed:', err);
+      setExcelActionError(formatBatchError(err));
     } finally {
       setImportingExcel(false);
       setExcelImportStatus('');
@@ -749,30 +815,24 @@ export function InventoryManager({
   };
 
   const isClearConfirmValid = (() => {
-    const normalized = clearConfirmText.trim().toUpperCase();
-    return normalized === 'XOA KHO' || normalized === 'XÓA KHO';
+    const normalized = normalizeSearchText(clearConfirmText).replace(
+      /\s+/g,
+      ' '
+    );
+    return normalized === 'xoa kho';
   })();
 
   const handleClearAllProducts = async () => {
-    if (clearingAll || products.length === 0 || !isClearConfirmValid) return;
-    const targets = [...products];
+    if (clearingAll || !isClearConfirmValid) return;
     setClearingAll(true);
-    setClearProgress({ done: 0, total: targets.length });
-    const path = `stores/${storeId}/products`;
+    setClearError(null);
+    const estimatedTotal = products.length;
+    setClearProgress({ done: 0, total: estimatedTotal });
 
     try {
-      const CHUNK_SIZE = 400;
-      let done = 0;
-      for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
-        const chunk = targets.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        for (const item of chunk) {
-          batch.delete(doc(db, 'stores', storeId, 'products', item.id));
-        }
-        await batch.commit();
-        done += chunk.length;
-        setClearProgress({ done, total: targets.length });
-      }
+      const totalDeleted = await deleteAllStoreProducts((done) => {
+        setClearProgress({ done, total: Math.max(estimatedTotal, done) });
+      });
 
       setSelectedIds([]);
       setSearchQuery('');
@@ -781,10 +841,11 @@ export function InventoryManager({
       setShowClearAllModal(false);
       setClearConfirmText('');
       setInventoryNotice(
-        `Đã xóa toàn bộ ${formatNumber(targets.length)} mặt hàng trong kho. Bạn có thể bấm "Nhập Excel" để nhập lại danh sách mới.`
+        `Đã xóa toàn bộ ${formatNumber(totalDeleted)} mặt hàng trong kho. Bạn có thể bấm "Nhập Excel" để nhập lại danh sách mới.`
       );
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, path);
+      console.error('Clear all products failed:', err);
+      setClearError(formatBatchError(err));
     } finally {
       setClearingAll(false);
       setClearProgress(null);
@@ -870,7 +931,7 @@ export function InventoryManager({
               }`}
             >
               <Package className="w-3.5 h-3.5" />
-              Danh sách hàng hóa ({products.length})
+              Danh sách hàng hóa ({formatNumber(products.length)})
             </button>
             <button
               type="button"
@@ -894,7 +955,10 @@ export function InventoryManager({
                   <input
                     type="text"
                     value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setCatalogPage(1);
+                    }}
                     placeholder="Tìm mã vạch, tên sản phẩm..."
                     className="w-full h-10 pl-9 pr-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-600"
                   />
@@ -912,7 +976,10 @@ export function InventoryManager({
 
               <select
                 value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
+                onChange={(e) => {
+                  setCategoryFilter(e.target.value);
+                  setCatalogPage(1);
+                }}
                 className="h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
               >
                 <option value="Tất cả">Tất cả danh mục</option>
@@ -925,7 +992,10 @@ export function InventoryManager({
 
               <select
                 value={stockFilter}
-                onChange={(e) => setStockFilter(e.target.value as StockFilter)}
+                onChange={(e) => {
+                  setStockFilter(e.target.value as StockFilter);
+                  setCatalogPage(1);
+                }}
                 className="h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
               >
                 <option value="all">Mọi trạng thái</option>
@@ -960,6 +1030,7 @@ export function InventoryManager({
                 type="button"
                 onClick={() => {
                   setExcelSuccessNotice(null);
+                  setExcelActionError(null);
                   setConfirmReplaceExcel(false);
                   setShowExcelModal(true);
                 }}
@@ -973,6 +1044,7 @@ export function InventoryManager({
                 type="button"
                 onClick={() => {
                   setClearConfirmText('');
+                  setClearError(null);
                   setShowClearAllModal(true);
                 }}
                 disabled={products.length === 0}
@@ -1063,7 +1135,7 @@ export function InventoryManager({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredProducts.map((p) => {
+                  {paginatedProducts.map((p) => {
                     const outOfStock = p.stock <= 0;
                     const lowStock = !outOfStock && p.stock <= p.minStock;
                     const allUnits = getProductUnits(p);
@@ -1265,6 +1337,50 @@ export function InventoryManager({
                   })}
                 </tbody>
               </table>
+              {filteredProducts.length > CATALOG_PAGE_SIZE && (
+                <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 tabular-nums">
+                  <span>
+                    Hiển thị{' '}
+                    <strong className="text-slate-900">
+                      {formatNumber(catalogStartIdx + 1)}–
+                      {formatNumber(
+                        Math.min(
+                          catalogStartIdx + CATALOG_PAGE_SIZE,
+                          filteredProducts.length
+                        )
+                      )}
+                    </strong>{' '}
+                    / {formatNumber(filteredProducts.length)} mặt hàng
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeCatalogPage <= 1}
+                      onClick={() =>
+                        setCatalogPage((p) => Math.max(1, p - 1))
+                      }
+                      className="px-3 py-1.5 font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      Trước
+                    </button>
+                    <span className="font-mono font-medium text-slate-800 px-1">
+                      {safeCatalogPage} / {totalCatalogPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeCatalogPage >= totalCatalogPages}
+                      onClick={() =>
+                        setCatalogPage((p) =>
+                          Math.min(totalCatalogPages, p + 1)
+                        )
+                      }
+                      className="px-3 py-1.5 font-medium bg-white border border-slate-200 rounded-lg hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      Sau
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )
         ) : loadingMovements ? (
@@ -2130,8 +2246,7 @@ export function InventoryManager({
                       {formatNumber(excelRows.length)}
                     </strong>{' '}
                     dòng (
-                    {excelRows.filter((r) => !r.matchedProductId).length} tạo mới ·{' '}
-                    {excelRows.filter((r) => r.matchedProductId).length} cập nhật)
+                    {excelStats.newCount} tạo mới · {excelStats.updateCount} cập nhật)
                   </span>
                 )}
                 {excelErrors.length > 0 && (
@@ -2147,6 +2262,12 @@ export function InventoryManager({
               </div>
             )}
 
+            {excelActionError && (
+              <div className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-4 py-3">
+                {excelActionError}
+              </div>
+            )}
+
             {excelSuccessNotice && (
               <div className="text-sm font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-3">
                 {excelSuccessNotice}
@@ -2154,13 +2275,26 @@ export function InventoryManager({
             )}
 
             {excelErrors.length > 0 && (
-              <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3 space-y-1 max-h-32 overflow-y-auto">
-                <div className="font-semibold text-rose-800">
-                  Dòng cần kiểm tra (đã tạm bỏ qua — các dòng hợp lệ vẫn nhập bình thường):
+              <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3 space-y-2 max-h-36 overflow-y-auto">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-rose-800">
+                    Dòng cần kiểm tra ({excelErrors.length} dòng bị bỏ qua — các dòng hợp lệ vẫn nhập bình thường):
+                  </div>
+                  {excelMissingBarcodeCount > 0 && !autoGenMissingBarcode && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleAutoGenBarcode(true)}
+                      className="px-2.5 py-1 text-[11px] font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-md shrink-0"
+                    >
+                      Tự tạo mã nội bộ cho {excelMissingBarcodeCount} dòng
+                    </button>
+                  )}
                 </div>
-                {excelErrors.map((err, i) => (
-                  <div key={i}>{err}</div>
-                ))}
+                <div className="space-y-1">
+                  {excelErrors.map((err, i) => (
+                    <div key={i}>{err}</div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -2188,7 +2322,7 @@ export function InventoryManager({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {excelRows.map((r) => (
+                    {excelRows.slice(0, 100).map((r) => (
                       <tr key={`${r.rowNumber}-${r.barcode}`}>
                         <td className="py-2 px-3 font-mono text-slate-400 tabular-nums">
                           {r.rowNumber}
@@ -2242,6 +2376,11 @@ export function InventoryManager({
                     ))}
                   </tbody>
                 </table>
+                {excelRows.length > 100 && (
+                  <div className="px-3 py-2 text-[11px] text-slate-500 bg-slate-50 border-t border-slate-200 text-center tabular-nums">
+                    Đang xem trước 100 / {formatNumber(excelRows.length)} dòng — khi bấm xác nhận, hệ thống sẽ nhập toàn bộ {formatNumber(excelRows.length)} dòng.
+                  </div>
+                )}
               </div>
             )}
 
@@ -2412,6 +2551,12 @@ export function InventoryManager({
                 className="w-full h-10 px-3 text-sm font-mono uppercase bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-rose-500"
               />
             </div>
+
+            {clearError && (
+              <div className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2.5">
+                {clearError}
+              </div>
+            )}
 
             {clearProgress && (
               <div className="space-y-1.5">
