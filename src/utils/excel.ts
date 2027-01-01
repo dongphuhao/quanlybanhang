@@ -151,6 +151,7 @@ export function downloadProductTemplateExcel() {
 
 function normalizeExcelHeader(header: string): string {
   return header
+    .normalize('NFC')
     .replace(/[\u00A0\u200B-\u200D\uFEFF]/g, '')
     .replace(/\*/g, '')
     .toLowerCase()
@@ -165,13 +166,83 @@ function cleanExcelString(val: unknown): string {
     .trim();
 }
 
+function stripHtmlTags(html: string): string {
+  return html.replace(/<[^>]+>/g, '');
+}
+
+function extractCellValue(cell?: XLSX.CellObject): unknown {
+  if (!cell) return undefined;
+  if (cell.t === 'n' && typeof cell.v === 'number') {
+    if (!Number.isFinite(cell.v)) return undefined;
+    if (Math.abs(cell.v) >= 1e15 && typeof cell.w === 'string') {
+      const wClean = cleanExcelString(cell.w).replace(/\s+/g, '');
+      if (/^\d+$/.test(wClean)) return wClean;
+    }
+    return cell.v;
+  }
+  if (cell.v !== undefined && cell.v !== null) {
+    if (typeof cell.v === 'string') {
+      const s = cleanExcelString(cell.v);
+      if (s !== '') return s;
+    } else {
+      return cell.v;
+    }
+  }
+  if (typeof cell.w === 'string') {
+    const w = cleanExcelString(cell.w);
+    if (w !== '') return w;
+  }
+  if (typeof cell.r === 'string') {
+    const r = cleanExcelString(stripHtmlTags(cell.r));
+    if (r !== '') return r;
+  }
+  if (typeof cell.h === 'string') {
+    const h = cleanExcelString(stripHtmlTags(cell.h));
+    if (h !== '') return h;
+  }
+  return undefined;
+}
+
+function getCellInfo(
+  sheet: XLSX.WorkSheet,
+  r: number,
+  c: number,
+  mergeMap: Map<string, { r: number; c: number }>
+): { value: unknown; cell?: XLSX.CellObject; addr: string; mergedFrom?: string } {
+  const addr = XLSX.utils.encode_cell({ r, c });
+  const directCell = sheet[addr] as XLSX.CellObject | undefined;
+  const directVal = extractCellValue(directCell);
+  if (directVal !== undefined) {
+    return { value: directVal, cell: directCell, addr };
+  }
+  const origin = mergeMap.get(addr);
+  if (origin) {
+    const originAddr = XLSX.utils.encode_cell(origin);
+    const originCell = sheet[originAddr] as XLSX.CellObject | undefined;
+    const originVal = extractCellValue(originCell);
+    if (originVal !== undefined) {
+      return {
+        value: originVal,
+        cell: originCell,
+        addr,
+        mergedFrom: originAddr,
+      };
+    }
+  }
+  return { value: undefined, cell: directCell, addr };
+}
+
 function parseExcelBarcode(val: unknown): string {
   if (val === undefined || val === null) return '';
   if (typeof val === 'number') {
     if (!Number.isFinite(val)) return '';
     return Math.trunc(val).toString();
   }
-  return cleanExcelString(val).replace(/^'+/, '').trim();
+  const cleaned = cleanExcelString(val).replace(/^'+/, '').trim();
+  if (/^\d+\.0+$/.test(cleaned)) {
+    return cleaned.split('.')[0];
+  }
+  return cleaned;
 }
 
 function parseExcelNumber(val: unknown): number | undefined {
@@ -206,23 +277,15 @@ function parseExcelNumber(val: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-function pickField(
-  raw: Record<string, unknown>,
+function findColumnIndex(
+  headerMap: Map<string, number>,
   candidates: string[]
-): unknown {
-  const entries = Object.entries(raw);
+): number {
   for (const key of candidates) {
-    const normalizedTarget = normalizeExcelHeader(key);
-    const found = entries.find(
-      ([k]) => normalizeExcelHeader(k) === normalizedTarget
-    );
-    if (!found) continue;
-    const val = found[1];
-    if (val === undefined || val === null) continue;
-    if (typeof val === 'string' && cleanExcelString(val) === '') continue;
-    return val;
+    const col = headerMap.get(normalizeExcelHeader(key));
+    if (col !== undefined) return col;
   }
-  return undefined;
+  return -1;
 }
 
 function allocateInternalSku(
@@ -243,6 +306,15 @@ function allocateInternalSku(
   return candidate;
 }
 
+const BARCODE_HEADERS = ['Mã vạch / SKU', 'Mã vạch', 'SKU', 'Barcode', 'MaVach'];
+const NAME_HEADERS = [
+  'Tên sản phẩm',
+  'Tên hàng',
+  'Tên mặt hàng',
+  'Name',
+  'TenSanPham',
+];
+
 export async function parseProductsExcelFile(
   file: File,
   existingProducts: Product[],
@@ -250,7 +322,7 @@ export async function parseProductsExcelFile(
 ): Promise<ParseProductsExcelResult> {
   const autoGenMissingBarcode = Boolean(options?.autoGenerateMissingBarcode);
   const buffer = await file.arrayBuffer();
-  const workbook = XLSX.read(buffer, { type: 'array' });
+  const workbook = XLSX.read(buffer, { type: 'array', cellStyles: true });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) {
     return {
@@ -263,13 +335,7 @@ export async function parseProductsExcelFile(
 
   const sheet = workbook.Sheets[firstSheetName];
   const sheetRef = sheet['!ref'];
-  const startRow = sheetRef ? XLSX.utils.decode_range(sheetRef).s.r : 0;
-  const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-    defval: '',
-    blankrows: true,
-  });
-
-  if (rawRows.length === 0) {
+  if (!sheetRef) {
     return {
       rows: [],
       errors: ['Tệp Excel không có dòng dữ liệu nào.'],
@@ -277,6 +343,111 @@ export async function parseProductsExcelFile(
       missingBarcodeCount: 0,
     };
   }
+
+  const range = XLSX.utils.decode_range(sheetRef);
+  const mergeMap = new Map<string, { r: number; c: number }>();
+  for (const m of sheet['!merges'] ?? []) {
+    for (let mr = m.s.r; mr <= m.e.r; mr += 1) {
+      for (let mc = m.s.c; mc <= m.e.c; mc += 1) {
+        if (mr === m.s.r && mc === m.s.c) continue;
+        mergeMap.set(XLSX.utils.encode_cell({ r: mr, c: mc }), {
+          r: m.s.r,
+          c: m.s.c,
+        });
+      }
+    }
+  }
+
+  // Auto-detect header row within the first 12 rows of the sheet range.
+  let headerRow = -1;
+  let headerMap = new Map<string, number>();
+  const scanEnd = Math.min(range.e.r, range.s.r + 12);
+  for (let r = range.s.r; r <= scanEnd; r += 1) {
+    const candidateMap = new Map<string, number>();
+    for (let c = range.s.c; c <= range.e.c; c += 1) {
+      const info = getCellInfo(sheet, r, c, mergeMap);
+      const label = cleanExcelString(info.value);
+      if (!label) continue;
+      const norm = normalizeExcelHeader(label);
+      if (norm && !candidateMap.has(norm)) {
+        candidateMap.set(norm, c);
+      }
+    }
+    const hasBarcodeCol = findColumnIndex(candidateMap, BARCODE_HEADERS) !== -1;
+    const hasNameCol = findColumnIndex(candidateMap, NAME_HEADERS) !== -1;
+    if (hasBarcodeCol || hasNameCol) {
+      headerRow = r;
+      headerMap = candidateMap;
+      break;
+    }
+  }
+
+  if (headerRow === -1 || headerRow >= range.e.r) {
+    return {
+      rows: [],
+      errors: [
+        'Không tìm thấy dòng tiêu đề cột ("Mã vạch / SKU" hoặc "Tên sản phẩm") hoặc tệp chưa có dữ liệu.',
+      ],
+      warnings: [],
+      missingBarcodeCount: 0,
+    };
+  }
+
+  const barcodeCol = findColumnIndex(headerMap, BARCODE_HEADERS);
+  const nameCol = findColumnIndex(headerMap, NAME_HEADERS);
+  const catCol = findColumnIndex(headerMap, ['Danh mục', 'Category', 'NhomHang']);
+  const unitCol = findColumnIndex(headerMap, ['Đơn vị lẻ', 'ĐVT', 'Đơn vị', 'Unit']);
+  const packUnitCol = findColumnIndex(headerMap, [
+    'Đơn vị thùng',
+    'ĐV Thùng',
+    'PackUnit',
+  ]);
+  const unitsPerPackCol = findColumnIndex(headerMap, [
+    'Quy đổi (1 thùng = ? lẻ)',
+    'Quy đổi',
+    'UnitsPerPack',
+  ]);
+  const costCol = findColumnIndex(headerMap, [
+    'Giá nhập lẻ (₫)',
+    'Giá nhập lẻ',
+    'Giá nhập',
+    'CostPrice',
+  ]);
+  const sellCol = findColumnIndex(headerMap, [
+    'Giá bán lẻ (₫)',
+    'Giá bán lẻ',
+    'Giá bán',
+    'SellPrice',
+  ]);
+  const packSellCol = findColumnIndex(headerMap, [
+    'Giá bán thùng (₫)',
+    'Giá bán thùng',
+    'PackSellPrice',
+  ]);
+  const importQtyCol = findColumnIndex(headerMap, [
+    'Số lượng nhập',
+    'Tồn kho (lẻ)',
+    'Số lượng',
+    'SL nhập',
+    'ImportQty',
+    'Stock',
+  ]);
+  const minStockCol = findColumnIndex(headerMap, [
+    'Mức báo hết',
+    'Tồn tối thiểu',
+    'MinStock',
+  ]);
+  const noteCol = findColumnIndex(headerMap, ['Ghi chú nhập', 'Ghi chú', 'Note']);
+  const extraBarcodesCol = findColumnIndex(headerMap, [
+    'Mã vạch phụ',
+    'ExtraBarcodes',
+    'MaPhu',
+  ]);
+  const extraUnitsCol = findColumnIndex(headerMap, [
+    'Đơn vị & Mã khác',
+    'ExtraUnits',
+    'DonViKhac',
+  ]);
 
   const byBarcode = new Map<string, Product>();
   const usedBarcodes = new Set<string>();
@@ -288,40 +459,87 @@ export async function parseProductsExcelFile(
     });
   }
 
+  const readVal = (r: number, c: number) =>
+    c >= 0 ? getCellInfo(sheet, r, c, mergeMap).value : undefined;
+
+  // Pass 1: index product names that already have a valid barcode in this file
+  // so missing-barcode diagnostics can point out hidden/duplicate rows clearly.
+  const nameToValidRow = new Map<string, { rowNumber: number; barcode: string }>();
+  for (let r = headerRow + 1; r <= range.e.r; r += 1) {
+    const bc = parseExcelBarcode(readVal(r, barcodeCol));
+    const nm = cleanExcelString(readVal(r, nameCol));
+    if (bc && nm) {
+      const key = nm.normalize('NFC').toLowerCase();
+      if (!nameToValidRow.has(key)) {
+        nameToValidRow.set(key, { rowNumber: r + 1, barcode: bc });
+      }
+    }
+  }
+
+  const rowsMeta = sheet['!rows'] as Array<{ hidden?: boolean } | undefined> | undefined;
   const rows: ImportedProductRow[] = [];
   const errors: string[] = [];
   const warnings: string[] = [];
   const seenPrimaryInFile = new Map<string, number>();
   let missingBarcodeCount = 0;
 
-  rawRows.forEach((raw, idx) => {
-    const rowNumber = startRow + idx + 2;
-    const rawBarcode = parseExcelBarcode(
-      pickField(raw, ['Mã vạch / SKU', 'Mã vạch', 'SKU', 'Barcode', 'MaVach'])
-    );
-    const rawName = cleanExcelString(
-      pickField(raw, ['Tên sản phẩm', 'Tên hàng', 'Tên mặt hàng', 'Name', 'TenSanPham'])
-    );
+  for (let r = headerRow + 1; r <= range.e.r; r += 1) {
+    const rowNumber = r + 1;
+    const isHiddenRow = Boolean(rowsMeta?.[r]?.hidden);
 
-    if (!rawBarcode && !rawName) return;
+    const barcodeInfo =
+      barcodeCol >= 0
+        ? getCellInfo(sheet, r, barcodeCol, mergeMap)
+        : { value: undefined, addr: '' };
+    const rawBarcode = parseExcelBarcode(barcodeInfo.value);
+    const rawName = cleanExcelString(readVal(r, nameCol));
+
+    if (!rawBarcode && !rawName) continue;
 
     if (!rawName) {
+      const nameAddr =
+        nameCol >= 0 ? XLSX.utils.encode_cell({ r, c: nameCol }) : '';
+      const flags = [
+        isHiddenRow ? 'dòng đang bị ẩn trong Excel' : '',
+        nameAddr ? `ô ${nameAddr} trống` : '',
+      ].filter(Boolean);
       errors.push(
-        `Dòng ${rowNumber}: Thiếu tên sản phẩm (Mã vạch: "${rawBarcode}").`
+        `Dòng ${rowNumber}${flags.length ? ` (${flags.join(' · ')})` : ''}: Thiếu tên sản phẩm (Mã vạch: "${rawBarcode}").`
       );
-      return;
+      continue;
     }
 
+    const rawExtraBarcodes = cleanExcelString(readVal(r, extraBarcodesCol));
     let barcode = clampText(rawBarcode, FIELD_LIMITS.BARCODE_MAX);
     let autoGeneratedBarcode = false;
 
     if (!barcode) {
       missingBarcodeCount += 1;
       if (!autoGenMissingBarcode) {
-        errors.push(
-          `Dòng ${rowNumber}: Thiếu mã vạch / SKU (Tên SP: "${rawName}").`
+        const dupInfo = nameToValidRow.get(
+          rawName.normalize('NFC').toLowerCase()
         );
-        return;
+        const bcCell = barcodeInfo.cell;
+        const flags = [
+          isHiddenRow ? 'dòng đang bị ẩn trong Excel' : '',
+          barcodeInfo.addr
+            ? bcCell?.t === 'e'
+              ? `ô ${barcodeInfo.addr} lỗi công thức`
+              : bcCell?.f
+              ? `ô ${barcodeInfo.addr} là công thức chưa có giá trị`
+              : `ô ${barcodeInfo.addr} trống`
+            : 'thiếu cột Mã vạch / SKU',
+          dupInfo
+            ? `trùng tên với dòng ${dupInfo.rowNumber} (đã có mã "${dupInfo.barcode}")`
+            : '',
+          rawExtraBarcodes
+            ? `cột Mã vạch phụ có "${rawExtraBarcodes}"`
+            : '',
+        ].filter(Boolean);
+        errors.push(
+          `Dòng ${rowNumber} (${flags.join(' · ')}): Thiếu mã vạch / SKU (Tên SP: "${rawName}").`
+        );
+        continue;
       }
       barcode = allocateInternalSku(rowNumber, usedBarcodes);
       autoGeneratedBarcode = true;
@@ -346,70 +564,33 @@ export async function parseProductsExcelFile(
     const matched = byBarcode.get(barcodeLower);
 
     const rawCat = cleanExcelString(
-      pickField(raw, ['Danh mục', 'Category', 'NhomHang']) ??
-        matched?.category ??
-        PRODUCT_CATEGORIES[0]
+      readVal(r, catCol) ?? matched?.category ?? PRODUCT_CATEGORIES[0]
     );
     const rawUnit = cleanExcelString(
-      pickField(raw, ['Đơn vị lẻ', 'ĐVT', 'Đơn vị', 'Unit']) ??
-        matched?.unit ??
-        'Cái'
+      readVal(r, unitCol) ?? matched?.unit ?? 'Cái'
     );
     const rawPackUnit = cleanExcelString(
-      pickField(raw, ['Đơn vị thùng', 'ĐV Thùng', 'PackUnit']) ??
-        matched?.packUnit ??
-        ''
+      readVal(r, packUnitCol) ?? matched?.packUnit ?? ''
     );
 
     const unitsPerPackVal =
-      parseExcelNumber(
-        pickField(raw, ['Quy đổi (1 thùng = ? lẻ)', 'Quy đổi', 'UnitsPerPack'])
-      ) ??
+      parseExcelNumber(readVal(r, unitsPerPackCol)) ??
       matched?.unitsPerPack ??
       1;
     const costVal =
-      parseExcelNumber(
-        pickField(raw, ['Giá nhập lẻ (₫)', 'Giá nhập lẻ', 'Giá nhập', 'CostPrice'])
-      ) ??
-      matched?.costPrice ??
-      0;
+      parseExcelNumber(readVal(r, costCol)) ?? matched?.costPrice ?? 0;
     const sellVal =
-      parseExcelNumber(
-        pickField(raw, ['Giá bán lẻ (₫)', 'Giá bán lẻ', 'Giá bán', 'SellPrice'])
-      ) ??
-      matched?.sellPrice ??
-      0;
+      parseExcelNumber(readVal(r, sellCol)) ?? matched?.sellPrice ?? 0;
     const packSellVal =
-      parseExcelNumber(
-        pickField(raw, ['Giá bán thùng (₫)', 'Giá bán thùng', 'PackSellPrice'])
-      ) ??
-      matched?.packSellPrice ??
-      0;
-    const importQtyVal =
-      parseExcelNumber(
-        pickField(raw, [
-          'Số lượng nhập',
-          'Tồn kho (lẻ)',
-          'Số lượng',
-          'SL nhập',
-          'ImportQty',
-          'Stock',
-        ])
-      ) ?? 0;
-    const minStockParsed = parseExcelNumber(
-      pickField(raw, ['Mức báo hết', 'Tồn tối thiểu', 'MinStock'])
-    );
+      parseExcelNumber(readVal(r, packSellCol)) ?? matched?.packSellPrice ?? 0;
+    const importQtyVal = parseExcelNumber(readVal(r, importQtyCol)) ?? 0;
+    const minStockParsed = parseExcelNumber(readVal(r, minStockCol));
     const minStockVal =
-      minStockParsed !== undefined
-        ? minStockParsed
-        : matched?.minStock ?? 5;
+      minStockParsed !== undefined ? minStockParsed : matched?.minStock ?? 5;
     const rawNote = cleanExcelString(
-      pickField(raw, ['Ghi chú nhập', 'Ghi chú', 'Note']) ?? 'Nhập hàng từ Excel'
+      readVal(r, noteCol) ?? 'Nhập hàng từ Excel'
     );
 
-    const rawExtraBarcodes = cleanExcelString(
-      pickField(raw, ['Mã vạch phụ', 'ExtraBarcodes', 'MaPhu']) ?? ''
-    );
     const extraBarcodes =
       rawExtraBarcodes.length > 0
         ? sanitizeExtraBarcodes(rawExtraBarcodes).filter(
@@ -417,9 +598,7 @@ export async function parseProductsExcelFile(
           )
         : matched?.extraBarcodes ?? [];
 
-    const rawExtraUnitsStr = cleanExcelString(
-      pickField(raw, ['Đơn vị & Mã khác', 'ExtraUnits', 'DonViKhac']) ?? ''
-    );
+    const rawExtraUnitsStr = cleanExcelString(readVal(r, extraUnitsCol));
     const sellPriceSanitized = clampNumber(sellVal, 0, 1_000_000_000);
     let extraUnits: ProductUnitOption[] = matched?.extraUnits ?? [];
     if (rawExtraUnitsStr) {
@@ -459,7 +638,7 @@ export async function parseProductsExcelFile(
       currentStock: matched?.stock,
       note: clampText(rawNote || 'Nhập hàng từ Excel', FIELD_LIMITS.NOTE_MAX),
     });
-  });
+  }
 
   return { rows, errors, warnings, missingBarcodeCount };
 }
