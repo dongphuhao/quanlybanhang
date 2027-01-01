@@ -126,6 +126,11 @@ export function InventoryManager({
 
   // Excel import modal
   const [showExcelModal, setShowExcelModal] = useState(false);
+  const [excelImportMode, setExcelImportMode] = useState<'merge' | 'replace'>(
+    'merge'
+  );
+  const [confirmReplaceExcel, setConfirmReplaceExcel] = useState(false);
+  const [excelImportStatus, setExcelImportStatus] = useState('');
   const [excelRows, setExcelRows] = useState<ImportedProductRow[]>([]);
   const [excelErrors, setExcelErrors] = useState<string[]>([]);
   const [excelWarnings, setExcelWarnings] = useState<string[]>([]);
@@ -515,11 +520,16 @@ export function InventoryManager({
 
   const parseSelectedExcelFile = async (
     file: File,
-    autoGen: boolean
+    autoGen: boolean,
+    mode: 'merge' | 'replace'
   ) => {
-    const result = await parseProductsExcelFile(file, products, {
-      autoGenerateMissingBarcode: autoGen,
-    });
+    const result = await parseProductsExcelFile(
+      file,
+      mode === 'replace' ? [] : products,
+      {
+        autoGenerateMissingBarcode: autoGen,
+      }
+    );
     setExcelRows(result.rows);
     setExcelErrors(result.errors);
     setExcelWarnings(result.warnings);
@@ -534,23 +544,64 @@ export function InventoryManager({
     lastExcelFileRef.current = file;
     setExcelFileName(file.name);
     setExcelSuccessNotice(null);
-    await parseSelectedExcelFile(file, autoGenMissingBarcode);
+    setConfirmReplaceExcel(false);
+    await parseSelectedExcelFile(file, autoGenMissingBarcode, excelImportMode);
     e.target.value = '';
   };
 
   const handleToggleAutoGenBarcode = async (checked: boolean) => {
     setAutoGenMissingBarcode(checked);
     if (lastExcelFileRef.current) {
-      await parseSelectedExcelFile(lastExcelFileRef.current, checked);
+      await parseSelectedExcelFile(
+        lastExcelFileRef.current,
+        checked,
+        excelImportMode
+      );
+    }
+  };
+
+  const handleChangeExcelImportMode = async (mode: 'merge' | 'replace') => {
+    if (mode === excelImportMode) return;
+    setExcelImportMode(mode);
+    setConfirmReplaceExcel(false);
+    if (lastExcelFileRef.current) {
+      await parseSelectedExcelFile(
+        lastExcelFileRef.current,
+        autoGenMissingBarcode,
+        mode
+      );
     }
   };
 
   const handleConfirmExcelImport = async () => {
     if (excelRows.length === 0 || importingExcel) return;
+    const isReplace = excelImportMode === 'replace';
+    if (isReplace && products.length > 0 && !confirmReplaceExcel) return;
+
     setImportingExcel(true);
     const path = `stores/${storeId}/products`;
+    const deletedCount = isReplace ? products.length : 0;
 
     try {
+      if (isReplace && products.length > 0) {
+        const targets = [...products];
+        setExcelImportStatus(
+          `Đang xóa ${formatNumber(targets.length)} mặt hàng cũ...`
+        );
+        const DELETE_CHUNK = 400;
+        for (let i = 0; i < targets.length; i += DELETE_CHUNK) {
+          const chunk = targets.slice(i, i + DELETE_CHUNK);
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            batch.delete(doc(db, 'stores', storeId, 'products', item.id));
+          }
+          await batch.commit();
+        }
+      }
+
+      setExcelImportStatus(
+        `Đang nhập ${formatNumber(excelRows.length)} mặt hàng mới...`
+      );
       const CHUNK_SIZE = 150;
       for (let i = 0; i < excelRows.length; i += CHUNK_SIZE) {
         const chunk = excelRows.slice(i, i + CHUNK_SIZE);
@@ -567,7 +618,7 @@ export function InventoryManager({
                     row.unitsPerPack > 1 ? row.packSellPrice : 0,
                 };
 
-          if (row.matchedProductId) {
+          if (!isReplace && row.matchedProductId) {
             const nextStock = Math.min(
               10_000_000,
               (row.currentStock ?? 0) + row.importQty
@@ -658,19 +709,28 @@ export function InventoryManager({
         await batch.commit();
       }
 
-      setExcelSuccessNotice(
-        `Đã nhập thành công ${excelRows.length} mặt hàng từ Excel vào kho.`
-      );
+      if (isReplace && deletedCount > 0) {
+        setExcelSuccessNotice(
+          `Đã xóa ${formatNumber(deletedCount)} mặt hàng cũ và nhập mới thành công ${formatNumber(excelRows.length)} mặt hàng từ Excel.`
+        );
+        setSelectedIds([]);
+      } else {
+        setExcelSuccessNotice(
+          `Đã nhập thành công ${formatNumber(excelRows.length)} mặt hàng từ Excel vào kho.`
+        );
+      }
       setExcelRows([]);
       setExcelErrors([]);
       setExcelWarnings([]);
       setExcelMissingBarcodeCount(0);
       setExcelFileName('');
+      setConfirmReplaceExcel(false);
       lastExcelFileRef.current = null;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, path);
     } finally {
       setImportingExcel(false);
+      setExcelImportStatus('');
     }
   };
 
@@ -900,6 +960,7 @@ export function InventoryManager({
                 type="button"
                 onClick={() => {
                   setExcelSuccessNotice(null);
+                  setConfirmReplaceExcel(false);
                   setShowExcelModal(true);
                 }}
                 className="h-10 px-3.5 inline-flex items-center gap-1.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
@@ -1888,17 +1949,110 @@ export function InventoryManager({
                   Nhập hàng hóa &amp; tồn kho từ Excel (.xlsx / .csv)
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Nếu mã vạch đã tồn tại trong kho, số lượng nhập sẽ tự động cộng dồn vào tồn kho hiện tại.
+                  Chọn chế độ nhập: giữ nguyên kho cũ để thêm mới/cộng dồn, hoặc xóa toàn bộ danh mục cũ rồi nhập mới từ tệp Excel.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowExcelModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700"
+                disabled={importingExcel}
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-50"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {/* Import Mode Selector */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={importingExcel}
+                onClick={() => handleChangeExcelImportMode('merge')}
+                className={`text-left p-3 rounded-xl border transition-colors ${
+                  excelImportMode === 'merge'
+                    ? 'bg-emerald-50/70 border-emerald-600'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full border-2 shrink-0 ${
+                      excelImportMode === 'merge'
+                        ? 'border-emerald-600 bg-emerald-600'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  />
+                  <span className="text-sm font-semibold text-slate-900">
+                    Thêm mới &amp; cập nhật
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-1 pl-5">
+                  Giữ nguyên kho hiện tại. Mã mới sẽ tạo thêm, mã trùng sẽ cập nhật giá và cộng dồn tồn kho.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                disabled={importingExcel}
+                onClick={() => handleChangeExcelImportMode('replace')}
+                className={`text-left p-3 rounded-xl border transition-colors ${
+                  excelImportMode === 'replace'
+                    ? 'bg-rose-50/70 border-rose-600'
+                    : 'bg-white border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full border-2 shrink-0 ${
+                      excelImportMode === 'replace'
+                        ? 'border-rose-600 bg-rose-600'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  />
+                  <span className="text-sm font-semibold text-slate-900">
+                    Xóa toàn bộ &amp; nhập mới
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 mt-1 pl-5">
+                  Xóa hết {formatNumber(products.length)} mặt hàng cũ trong kho rồi nhập mới hoàn toàn theo file Excel.
+                </p>
+              </button>
+            </div>
+
+            {excelImportMode === 'replace' && products.length > 0 && (
+              <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs text-rose-800">
+                    Toàn bộ{' '}
+                    <strong className="font-mono tabular-nums">
+                      {formatNumber(products.length)}
+                    </strong>{' '}
+                    mặt hàng cũ sẽ bị xóa vĩnh viễn khi xác nhận nhập. Hóa đơn &amp; lịch sử cũ vẫn giữ nguyên.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => exportProductsToExcel(products, storeName)}
+                    disabled={importingExcel}
+                    className="h-8 px-2.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Sao lưu Excel cũ
+                  </button>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-medium text-rose-900 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={confirmReplaceExcel}
+                    disabled={importingExcel}
+                    onChange={(e) => setConfirmReplaceExcel(e.target.checked)}
+                    className="w-4 h-4 rounded border-rose-300 text-rose-600 focus:ring-rose-600"
+                  />
+                  <span>
+                    Tôi xác nhận xóa {formatNumber(products.length)} mặt hàng cũ và thay bằng danh sách trong file Excel
+                  </span>
+                </label>
+              </div>
+            )}
 
             <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1913,7 +2067,8 @@ export function InventoryManager({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-2"
+                    disabled={importingExcel}
+                    className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg inline-flex items-center gap-2"
                   >
                     <Upload className="w-4 h-4" />
                     Chọn tệp Excel từ máy
@@ -1939,6 +2094,7 @@ export function InventoryManager({
                 <input
                   type="checkbox"
                   checked={autoGenMissingBarcode}
+                  disabled={importingExcel}
                   onChange={(e) => handleToggleAutoGenBarcode(e.target.checked)}
                   className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
                 />
@@ -1955,13 +2111,29 @@ export function InventoryManager({
 
             {excelFileName && !excelSuccessNotice && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 px-1 tabular-nums">
-                <span>
-                  Sẵn sàng nhập{' '}
-                  <strong className="text-slate-900">{excelRows.length}</strong>{' '}
-                  dòng (
-                  {excelRows.filter((r) => !r.matchedProductId).length} tạo mới ·{' '}
-                  {excelRows.filter((r) => r.matchedProductId).length} cập nhật)
-                </span>
+                {excelImportMode === 'replace' ? (
+                  <span>
+                    Sẽ xóa{' '}
+                    <strong className="text-rose-700">
+                      {formatNumber(products.length)}
+                    </strong>{' '}
+                    mặt hàng cũ và tạo mới{' '}
+                    <strong className="text-slate-900">
+                      {formatNumber(excelRows.length)}
+                    </strong>{' '}
+                    dòng
+                  </span>
+                ) : (
+                  <span>
+                    Sẵn sàng nhập{' '}
+                    <strong className="text-slate-900">
+                      {formatNumber(excelRows.length)}
+                    </strong>{' '}
+                    dòng (
+                    {excelRows.filter((r) => !r.matchedProductId).length} tạo mới ·{' '}
+                    {excelRows.filter((r) => r.matchedProductId).length} cập nhật)
+                  </span>
+                )}
                 {excelErrors.length > 0 && (
                   <span className="text-rose-700 font-medium">
                     · {excelErrors.length} dòng bỏ qua
@@ -2077,18 +2249,31 @@ export function InventoryManager({
               <button
                 type="button"
                 onClick={() => setShowExcelModal(false)}
-                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                disabled={importingExcel}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg"
               >
                 Đóng
               </button>
               <button
                 type="button"
                 onClick={handleConfirmExcelImport}
-                disabled={excelRows.length === 0 || importingExcel}
-                className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg"
+                disabled={
+                  excelRows.length === 0 ||
+                  importingExcel ||
+                  (excelImportMode === 'replace' &&
+                    products.length > 0 &&
+                    !confirmReplaceExcel)
+                }
+                className={`px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 rounded-lg ${
+                  excelImportMode === 'replace'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
               >
                 {importingExcel
-                  ? 'Đang nhập kho...'
+                  ? excelImportStatus || 'Đang nhập kho...'
+                  : excelImportMode === 'replace' && products.length > 0
+                  ? `Xóa kho cũ & nhập ${excelRows.length} dòng mới`
                   : `Xác nhận nhập ${excelRows.length} dòng`}
               </button>
             </div>
