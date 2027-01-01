@@ -128,16 +128,30 @@ export function InventoryManager({
   const [showExcelModal, setShowExcelModal] = useState(false);
   const [excelRows, setExcelRows] = useState<ImportedProductRow[]>([]);
   const [excelErrors, setExcelErrors] = useState<string[]>([]);
+  const [excelWarnings, setExcelWarnings] = useState<string[]>([]);
+  const [excelMissingBarcodeCount, setExcelMissingBarcodeCount] = useState(0);
+  const [autoGenMissingBarcode, setAutoGenMissingBarcode] = useState(false);
   const [excelFileName, setExcelFileName] = useState('');
   const [importingExcel, setImportingExcel] = useState(false);
   const [excelSuccessNotice, setExcelSuccessNotice] = useState<string | null>(
     null
   );
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastExcelFileRef = useRef<File | null>(null);
 
   // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  // Clear all products confirmation
+  const [showClearAllModal, setShowClearAllModal] = useState(false);
+  const [clearConfirmText, setClearConfirmText] = useState('');
+  const [clearingAll, setClearingAll] = useState(false);
+  const [clearProgress, setClearProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [inventoryNotice, setInventoryNotice] = useState<string | null>(null);
 
   const metrics = useMemo(() => {
     let totalUnits = 0;
@@ -499,17 +513,36 @@ export function InventoryManager({
     }
   };
 
+  const parseSelectedExcelFile = async (
+    file: File,
+    autoGen: boolean
+  ) => {
+    const result = await parseProductsExcelFile(file, products, {
+      autoGenerateMissingBarcode: autoGen,
+    });
+    setExcelRows(result.rows);
+    setExcelErrors(result.errors);
+    setExcelWarnings(result.warnings);
+    setExcelMissingBarcodeCount(result.missingBarcodeCount);
+  };
+
   const handleExcelFileSelected = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    lastExcelFileRef.current = file;
     setExcelFileName(file.name);
     setExcelSuccessNotice(null);
-    const result = await parseProductsExcelFile(file, products);
-    setExcelRows(result.rows);
-    setExcelErrors(result.errors);
+    await parseSelectedExcelFile(file, autoGenMissingBarcode);
     e.target.value = '';
+  };
+
+  const handleToggleAutoGenBarcode = async (checked: boolean) => {
+    setAutoGenMissingBarcode(checked);
+    if (lastExcelFileRef.current) {
+      await parseSelectedExcelFile(lastExcelFileRef.current, checked);
+    }
   };
 
   const handleConfirmExcelImport = async () => {
@@ -630,7 +663,10 @@ export function InventoryManager({
       );
       setExcelRows([]);
       setExcelErrors([]);
+      setExcelWarnings([]);
+      setExcelMissingBarcodeCount(0);
       setExcelFileName('');
+      lastExcelFileRef.current = null;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, path);
     } finally {
@@ -652,8 +688,65 @@ export function InventoryManager({
     }
   };
 
+  const isClearConfirmValid = (() => {
+    const normalized = clearConfirmText.trim().toUpperCase();
+    return normalized === 'XOA KHO' || normalized === 'XÓA KHO';
+  })();
+
+  const handleClearAllProducts = async () => {
+    if (clearingAll || products.length === 0 || !isClearConfirmValid) return;
+    const targets = [...products];
+    setClearingAll(true);
+    setClearProgress({ done: 0, total: targets.length });
+    const path = `stores/${storeId}/products`;
+
+    try {
+      const CHUNK_SIZE = 400;
+      let done = 0;
+      for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+        const chunk = targets.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.delete(doc(db, 'stores', storeId, 'products', item.id));
+        }
+        await batch.commit();
+        done += chunk.length;
+        setClearProgress({ done, total: targets.length });
+      }
+
+      setSelectedIds([]);
+      setSearchQuery('');
+      setCategoryFilter('Tất cả');
+      setStockFilter('all');
+      setShowClearAllModal(false);
+      setClearConfirmText('');
+      setInventoryNotice(
+        `Đã xóa toàn bộ ${formatNumber(targets.length)} mặt hàng trong kho. Bạn có thể bấm "Nhập Excel" để nhập lại danh sách mới.`
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, path);
+    } finally {
+      setClearingAll(false);
+      setClearProgress(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {inventoryNotice && (
+        <div className="flex items-center justify-between gap-3 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl px-4 py-3 text-sm">
+          <span>{inventoryNotice}</span>
+          <button
+            type="button"
+            onClick={() => setInventoryNotice(null)}
+            className="p-1 text-emerald-600 hover:text-emerald-900 shrink-0"
+            aria-label="Đóng thông báo"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* 4-Column Flat Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-1">
@@ -813,6 +906,20 @@ export function InventoryManager({
               >
                 <Upload className="w-4 h-4 text-emerald-600" />
                 Nhập Excel
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setClearConfirmText('');
+                  setShowClearAllModal(true);
+                }}
+                disabled={products.length === 0}
+                title="Xóa toàn bộ sản phẩm trong kho để nhập lại"
+                className="h-10 px-3.5 inline-flex items-center gap-1.5 text-sm font-medium text-rose-600 bg-white border border-rose-200 hover:bg-rose-50 disabled:opacity-50 disabled:hover:bg-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+                Xóa kho
               </button>
 
               <button
@@ -1793,39 +1900,80 @@ export function InventoryManager({
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
-              <div className="flex items-center gap-2.5">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  onChange={handleExcelFileSelected}
-                  className="hidden"
-                />
+            <div className="space-y-3 bg-slate-50 border border-slate-200 rounded-xl p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={handleExcelFileSelected}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-2"
+                  >
+                    <Upload className="w-4 h-4" />
+                    Chọn tệp Excel từ máy
+                  </button>
+                  {excelFileName && (
+                    <span className="text-xs font-mono text-slate-700">
+                      {excelFileName}
+                    </span>
+                  )}
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg inline-flex items-center gap-2"
+                  onClick={downloadProductTemplateExcel}
+                  className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5"
                 >
-                  <Upload className="w-4 h-4" />
-                  Chọn tệp Excel từ máy
+                  <Download className="w-3.5 h-3.5" />
+                  Tải file Excel mẫu
                 </button>
-                {excelFileName && (
-                  <span className="text-xs font-mono text-slate-700">
-                    {excelFileName}
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoGenMissingBarcode}
+                  onChange={(e) => handleToggleAutoGenBarcode(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+                />
+                <span>
+                  Tự tạo mã nội bộ (SP...) cho dòng có tên sản phẩm nhưng thiếu mã vạch
+                  {excelMissingBarcodeCount > 0 && (
+                    <span className="ml-1 font-medium text-amber-700">
+                      ({excelMissingBarcodeCount} dòng)
+                    </span>
+                  )}
+                </span>
+              </label>
+            </div>
+
+            {excelFileName && !excelSuccessNotice && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 px-1 tabular-nums">
+                <span>
+                  Sẵn sàng nhập{' '}
+                  <strong className="text-slate-900">{excelRows.length}</strong>{' '}
+                  dòng (
+                  {excelRows.filter((r) => !r.matchedProductId).length} tạo mới ·{' '}
+                  {excelRows.filter((r) => r.matchedProductId).length} cập nhật)
+                </span>
+                {excelErrors.length > 0 && (
+                  <span className="text-rose-700 font-medium">
+                    · {excelErrors.length} dòng bỏ qua
+                  </span>
+                )}
+                {excelWarnings.length > 0 && (
+                  <span className="text-amber-700 font-medium">
+                    · {excelWarnings.length} lưu ý
                   </span>
                 )}
               </div>
-
-              <button
-                type="button"
-                onClick={downloadProductTemplateExcel}
-                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg inline-flex items-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Tải file Excel mẫu
-              </button>
-            </div>
+            )}
 
             {excelSuccessNotice && (
               <div className="text-sm font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-3">
@@ -1834,9 +1982,21 @@ export function InventoryManager({
             )}
 
             {excelErrors.length > 0 && (
-              <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3 space-y-1 max-h-28 overflow-y-auto">
+              <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3 space-y-1 max-h-32 overflow-y-auto">
+                <div className="font-semibold text-rose-800">
+                  Dòng cần kiểm tra (đã tạm bỏ qua — các dòng hợp lệ vẫn nhập bình thường):
+                </div>
                 {excelErrors.map((err, i) => (
                   <div key={i}>{err}</div>
+                ))}
+              </div>
+            )}
+
+            {excelWarnings.length > 0 && (
+              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-1 max-h-24 overflow-y-auto">
+                <div className="font-semibold text-amber-900">Lưu ý:</div>
+                {excelWarnings.map((warn, i) => (
+                  <div key={i}>{warn}</div>
                 ))}
               </div>
             )}
@@ -1846,6 +2006,7 @@ export function InventoryManager({
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-slate-50 border-b border-slate-200 sticky top-0">
                     <tr className="font-semibold text-slate-600">
+                      <th className="py-2.5 px-3">Dòng</th>
                       <th className="py-2.5 px-3">Trạng thái</th>
                       <th className="py-2.5 px-3">Mã vạch</th>
                       <th className="py-2.5 px-3">Tên sản phẩm</th>
@@ -1856,7 +2017,10 @@ export function InventoryManager({
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {excelRows.map((r) => (
-                      <tr key={r.rowNumber}>
+                      <tr key={`${r.rowNumber}-${r.barcode}`}>
+                        <td className="py-2 px-3 font-mono text-slate-400 tabular-nums">
+                          {r.rowNumber}
+                        </td>
                         <td className="py-2 px-3 whitespace-nowrap font-medium">
                           {r.matchedProductId ? (
                             <span className="text-amber-700">
@@ -1867,16 +2031,34 @@ export function InventoryManager({
                           )}
                         </td>
                         <td className="py-2 px-3 font-mono text-slate-600">
-                          {r.barcode}
+                          <div>{r.barcode}</div>
+                          {r.autoGeneratedBarcode && (
+                            <div className="font-sans text-[10px] text-amber-700">
+                              Mã nội bộ tự tạo
+                            </div>
+                          )}
+                          {r.extraBarcodes.length > 0 && (
+                            <div className="font-sans text-[10px] text-slate-400">
+                              +{r.extraBarcodes.length} mã phụ
+                            </div>
+                          )}
                         </td>
                         <td className="py-2 px-3 font-medium text-slate-900">
                           {r.name}
                         </td>
                         <td className="py-2 px-3 text-slate-600">
-                          {r.unit}
-                          {r.unitsPerPack > 1
-                            ? ` · 1 ${r.packUnit || 'Thùng'} = ${r.unitsPerPack}`
-                            : ''}
+                          <div>{r.unit}</div>
+                          {r.extraUnits.length > 0 ? (
+                            <div className="text-[11px] text-slate-500">
+                              {r.extraUnits
+                                .map((u) => `${u.unit} ×${u.conversion}`)
+                                .join(' · ')}
+                            </div>
+                          ) : r.unitsPerPack > 1 ? (
+                            <div className="text-[11px] text-slate-500">
+                              1 {r.packUnit || 'Thùng'} = {r.unitsPerPack}
+                            </div>
+                          ) : null}
                         </td>
                         <td className="py-2 px-3 text-right font-mono tabular-nums">
                           {formatVND(r.sellPrice)}
@@ -1980,6 +2162,116 @@ export function InventoryManager({
                 className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg"
               >
                 {deleting ? 'Đang xóa...' : 'Xóa sản phẩm'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Clear All Inventory Confirmation Modal */}
+      {showClearAllModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Xóa toàn bộ dữ liệu kho?
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Hành động này không thể hoàn tác sau khi xác nhận.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClearAllModal(false)}
+                disabled={clearingAll}
+                className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-xs text-rose-800 space-y-1.5">
+              <p>
+                Sẽ xóa vĩnh viễn toàn bộ{' '}
+                <strong className="font-mono tabular-nums">
+                  {formatNumber(products.length)}
+                </strong>{' '}
+                mặt hàng hiện có trong danh mục kho để bạn nhập lại từ đầu.
+              </p>
+              <p className="text-rose-700">
+                Hóa đơn đã bán và nhật ký nhập/xuất cũ vẫn được giữ nguyên để đối chiếu doanh thu.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => exportProductsToExcel(products, storeName)}
+              disabled={clearingAll || products.length === 0}
+              className="w-full h-9 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 disabled:opacity-50 rounded-lg"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Tải file Excel sao lưu trước khi xóa
+            </button>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-700">
+                Gõ <span className="font-mono font-bold text-rose-700">XOA KHO</span> để xác nhận xóa toàn bộ:
+              </label>
+              <input
+                type="text"
+                value={clearConfirmText}
+                onChange={(e) => setClearConfirmText(e.target.value)}
+                disabled={clearingAll}
+                placeholder="XOA KHO"
+                autoFocus
+                className="w-full h-10 px-3 text-sm font-mono uppercase bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-rose-500"
+              />
+            </div>
+
+            {clearProgress && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-xs text-slate-600 tabular-nums">
+                  <span>Đang xóa dữ liệu kho...</span>
+                  <span className="font-mono">
+                    {formatNumber(clearProgress.done)} /{' '}
+                    {formatNumber(clearProgress.total)}
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-rose-600 transition-all"
+                    style={{
+                      width: `${
+                        clearProgress.total > 0
+                          ? Math.round(
+                              (clearProgress.done / clearProgress.total) * 100
+                            )
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowClearAllModal(false)}
+                disabled={clearingAll}
+                className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleClearAllProducts}
+                disabled={clearingAll || !isClearConfirmValid}
+                className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg"
+              >
+                {clearingAll
+                  ? 'Đang xóa...'
+                  : `Xóa toàn bộ ${formatNumber(products.length)} sản phẩm`}
               </button>
             </div>
           </div>
