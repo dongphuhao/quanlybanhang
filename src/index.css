@@ -27,6 +27,20 @@ input[type="search"]::-webkit-search-cancel-button {
   display: none;
 }
 
+#pos-camera-reader {
+  width: 100% !important;
+  height: 100% !important;
+  position: relative !important;
+}
+
+#pos-camera-reader video {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: 45dvh !important;
+  object-fit: cover !important;
+  display: block !important;
+}
+
 @page receipt {
   size: 80mm auto;
   margin: 2mm;

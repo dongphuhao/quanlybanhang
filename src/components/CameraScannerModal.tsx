@@ -453,11 +453,17 @@ export function CameraScannerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-2.5 sm:p-4"
       onPointerDown={() => unlockScannerAudio()}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
     >
-      <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full overflow-hidden flex flex-col">
-        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+      <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full max-h-[calc(100dvh-1.5rem)] overflow-hidden flex flex-col">
+        {/* Sticky Header */}
+        <div className="px-3.5 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2 shrink-0 bg-white">
           <div className="flex items-center gap-2 min-w-0">
             <Camera className="w-4 h-4 text-emerald-600 shrink-0" />
             <h3 className="text-sm font-bold text-slate-900 truncate">
@@ -528,17 +534,19 @@ export function CameraScannerModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1 text-slate-400 hover:text-slate-700"
-              aria-label="Đóng camera"
+              className="w-8 h-8 inline-flex items-center justify-center bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-lg transition-colors"
+              title="Thoát camera"
+              aria-label="Thoát camera"
             >
-              <X className="w-5 h-5" />
+              <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <div className="p-4 space-y-3 bg-slate-50">
+        {/* Scrollable Body with Height-Constrained Video Preview */}
+        <div className="p-3 sm:p-4 space-y-2.5 bg-slate-50 overflow-y-auto flex-1 min-h-0">
           {errorMsg ? (
-            <div className="bg-white border border-rose-200 rounded-xl p-5 text-center space-y-3">
+            <div className="bg-white border border-rose-200 rounded-xl p-4 text-center space-y-3">
               <p className="text-sm font-medium text-rose-700">{errorMsg}</p>
               <p className="text-xs text-slate-500">
                 Trên điện thoại, hãy chọn Cho phép (Allow) khi trình duyệt hỏi quyền Camera.
@@ -555,9 +563,9 @@ export function CameraScannerModal({
               </button>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div
-                className={`relative rounded-xl overflow-hidden bg-black border-2 min-h-[250px] transition-colors ${
+                className={`relative rounded-xl overflow-hidden bg-black border-2 h-[230px] sm:h-[290px] max-h-[45dvh] transition-colors flex items-center justify-center ${
                   scanFeedback
                     ? scanFeedback.ok
                       ? 'border-emerald-500'
@@ -565,7 +573,10 @@ export function CameraScannerModal({
                     : 'border-slate-300'
                 }`}
               >
-                <div id="pos-camera-reader" className="w-full" />
+                <div
+                  id="pos-camera-reader"
+                  className="w-full h-full flex items-center justify-center"
+                />
               </div>
               <p className="text-[11px] text-slate-500 text-center">
                 Đưa mã vạch nằm ngang vào khung giữa, cách ống kính khoảng 10–18 cm.
@@ -594,26 +605,27 @@ export function CameraScannerModal({
               </div>
             </div>
           )}
+        </div>
 
-          <div className="flex items-center justify-between gap-3 pt-1">
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={keepOpen}
-                onChange={(e) => setKeepOpen(e.target.checked)}
-                className="w-4 h-4 rounded border-slate-300 text-emerald-600"
-              />
-              <span>Quét liên tục nhiều món</span>
-            </label>
+        {/* Sticky Footer Always Visible on Mobile */}
+        <div className="px-3.5 py-2.5 border-t border-slate-200 bg-white flex items-center justify-between gap-3 shrink-0">
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer select-none min-w-0">
+            <input
+              type="checkbox"
+              checked={keepOpen}
+              onChange={(e) => setKeepOpen(e.target.checked)}
+              className="w-4 h-4 rounded border-slate-300 text-emerald-600 shrink-0"
+            />
+            <span className="truncate">Quét liên tục nhiều món</span>
+          </label>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap"
-            >
-              Xong
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap shrink-0"
+          >
+            Thoát
+          </button>
         </div>
       </div>
     </div>
