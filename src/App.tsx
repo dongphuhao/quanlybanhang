@@ -552,14 +552,24 @@ export default function App() {
           activeTab === 'pos' ? 'lg:h-[100dvh] lg:overflow-hidden' : ''
         }`}
       >
-        {/* Desktop Sidebar (Luminous Midnight Sapphire → Velvet Berry) */}
-        {!sidebarCollapsed && (
-          <aside className="hidden lg:flex lg:flex-col w-60 bg-gradient-to-b from-[#0A1D4D] via-[#241E6B] to-[#521A63] text-white border-r border-white/15 shadow-2xl shadow-indigo-950/25 shrink-0 relative overflow-hidden">
-            <div className="pointer-events-none absolute -top-20 -left-16 w-56 h-56 rounded-full bg-cyan-400/20 blur-3xl" />
-            <div className="pointer-events-none absolute top-1/3 -right-20 w-48 h-48 rounded-full bg-violet-500/20 blur-3xl" />
-            <div className="pointer-events-none absolute -bottom-20 -left-10 w-56 h-56 rounded-full bg-pink-500/25 blur-3xl" />
+        {/* Desktop Sidebar (Expands to w-60, collapses to sleek w-[68px] icon rail) */}
+        <aside
+          className={`hidden lg:flex lg:flex-col bg-gradient-to-b from-[#0A1D4D] via-[#241E6B] to-[#521A63] text-white border-r border-white/15 shadow-2xl shadow-indigo-950/25 shrink-0 relative overflow-hidden transition-[width] duration-200 ${
+            sidebarCollapsed ? 'w-[68px]' : 'w-60'
+          }`}
+        >
+          <div className="pointer-events-none absolute -top-20 -left-16 w-56 h-56 rounded-full bg-cyan-400/20 blur-3xl" />
+          <div className="pointer-events-none absolute top-1/3 -right-20 w-48 h-48 rounded-full bg-violet-500/20 blur-3xl" />
+          <div className="pointer-events-none absolute -bottom-20 -left-10 w-56 h-56 rounded-full bg-pink-500/25 blur-3xl" />
 
-            <div className="relative h-16 border-b border-white/10 bg-white/[0.04] backdrop-blur-xs flex items-center px-4 justify-between gap-2">
+          <div
+            className={`relative border-b border-white/10 bg-white/[0.04] backdrop-blur-xs flex items-center transition-[height,padding] duration-150 ${
+              sidebarCollapsed
+                ? 'h-14 px-2 justify-center'
+                : 'h-16 px-4 justify-between gap-2'
+            }`}
+          >
+            {!sidebarCollapsed && (
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-pink-500 text-white flex items-center justify-center shrink-0 shadow-[0_6px_20px_-4px_rgba(236,72,153,0.55)] ring-1 ring-white/40">
                   <Store className="w-4.5 h-4.5" />
@@ -573,59 +583,106 @@ export default function App() {
                   </div>
                 </div>
               </div>
+            )}
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              title={sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+              aria-label={sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+              className={`inline-flex items-center justify-center rounded-xl shrink-0 transition-colors ${
+                sidebarCollapsed
+                  ? 'w-10 h-10 text-white bg-white/15 hover:bg-white/25 border border-white/20 shadow-xs'
+                  : 'w-8 h-8 text-sky-200 hover:text-white hover:bg-white/15'
+              }`}
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+
+          <nav
+            className={`relative flex-1 space-y-1.5 overflow-y-auto ${
+              sidebarCollapsed ? 'p-2' : 'p-3'
+            }`}
+          >
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  title={sidebarCollapsed ? item.label : undefined}
+                  aria-label={item.label}
+                  className={`group relative rounded-xl flex items-center text-sm transition-all whitespace-nowrap ${
+                    sidebarCollapsed
+                      ? 'w-11 h-11 mx-auto justify-center px-0'
+                      : 'w-full h-11 justify-between gap-2 px-2.5'
+                  } ${
+                    active
+                      ? 'bg-gradient-to-r from-[#2563EB] via-[#7C3AED] to-[#DB2777] text-white font-semibold shadow-[0_8px_24px_-6px_rgba(219,39,119,0.55),inset_0_1px_0_rgba(255,255,255,0.35)] ring-1 ring-white/25'
+                      : 'text-blue-100/80 hover:text-white hover:bg-white/10 font-medium'
+                  }`}
+                >
+                  {active && (
+                    <span
+                      className={`absolute top-2.5 bottom-2.5 w-1 rounded-r-full bg-gradient-to-b from-cyan-300 to-pink-300 ${
+                        sidebarCollapsed ? '-left-2' : '-left-3'
+                      }`}
+                    />
+                  )}
+                  <span className="inline-flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
+                        active
+                          ? 'bg-white/22 text-white shadow-inner'
+                          : sidebarCollapsed
+                          ? 'text-cyan-200 group-hover:text-white'
+                          : 'bg-white/[0.06] text-cyan-300/90 group-hover:bg-white/15 group-hover:text-white'
+                      }`}
+                    >
+                      <Icon className={sidebarCollapsed ? 'w-5 h-5' : 'w-4 h-4'} />
+                    </span>
+                    {!sidebarCollapsed && (
+                      <span className="truncate">{item.label}</span>
+                    )}
+                  </span>
+                  {!sidebarCollapsed && item.badge !== undefined && (
+                    <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-300 text-slate-950 tabular-nums shrink-0 shadow-xs">
+                      {item.badge}
+                    </span>
+                  )}
+                  {sidebarCollapsed && item.badge !== undefined && (
+                    <span
+                      className="w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-[#241E6B] absolute top-1 right-1"
+                      title={`${item.badge} cảnh báo tồn kho`}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div
+            className={`relative border-t border-white/10 ${
+              sidebarCollapsed ? 'p-2 flex justify-center' : 'p-3'
+            }`}
+          >
+            {sidebarCollapsed ? (
               <button
                 type="button"
-                onClick={toggleSidebar}
-                title="Ẩn menu (toàn màn hình)"
-                aria-label="Ẩn menu (toàn màn hình)"
-                className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-sky-200 hover:text-white hover:bg-white/15 shrink-0 transition-colors"
+                onClick={() => signOutAccount()}
+                title="Đăng xuất"
+                aria-label="Đăng xuất"
+                className="w-11 h-11 inline-flex items-center justify-center text-cyan-100 hover:text-white bg-white/10 hover:bg-gradient-to-r hover:from-pink-500/40 hover:to-rose-500/40 border border-white/15 hover:border-pink-300/50 rounded-xl transition-all"
               >
-                <PanelLeftClose className="w-4 h-4" />
+                <LogOut className="w-4 h-4" />
               </button>
-            </div>
-
-            <nav className="relative flex-1 p-3 space-y-1.5 overflow-y-auto">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    aria-label={item.label}
-                    className={`group relative w-full h-11 rounded-xl flex items-center justify-between gap-2 px-2.5 text-sm transition-all whitespace-nowrap ${
-                      active
-                        ? 'bg-gradient-to-r from-[#2563EB] via-[#7C3AED] to-[#DB2777] text-white font-semibold shadow-[0_8px_24px_-6px_rgba(219,39,119,0.55),inset_0_1px_0_rgba(255,255,255,0.35)] ring-1 ring-white/25'
-                        : 'text-blue-100/80 hover:text-white hover:bg-white/10 font-medium'
-                    }`}
-                  >
-                    {active && (
-                      <span className="absolute -left-3 top-2.5 bottom-2.5 w-1 rounded-r-full bg-gradient-to-b from-cyan-300 to-pink-300" />
-                    )}
-                    <span className="inline-flex items-center gap-2.5 min-w-0">
-                      <span
-                        className={`w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 transition-colors ${
-                          active
-                            ? 'bg-white/22 text-white shadow-inner'
-                            : 'bg-white/[0.06] text-cyan-300/90 group-hover:bg-white/15 group-hover:text-white'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4" />
-                      </span>
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.badge !== undefined && (
-                      <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-300 text-slate-950 tabular-nums shrink-0 shadow-xs">
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            <div className="relative border-t border-white/10 p-3">
+            ) : (
               <div className="bg-white/[0.08] border border-white/15 backdrop-blur-sm rounded-xl p-3 space-y-2.5 shadow-inner">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-8 h-8 rounded-full bg-gradient-to-br from-cyan-400 to-pink-500 text-white text-xs font-extrabold flex items-center justify-center shrink-0 ring-1 ring-white/35">
@@ -650,9 +707,9 @@ export default function App() {
                   <span>Đăng xuất</span>
                 </button>
               </div>
-            </div>
-          </aside>
-        )}
+            )}
+          </div>
+        </aside>
 
         {/* Mobile Drawer Navigation */}
         {mobileNavOpen && (
@@ -754,23 +811,6 @@ export default function App() {
                 >
                   <Menu className="w-5 h-5" />
                 </button>
-                {sidebarCollapsed && (
-                  <button
-                    type="button"
-                    onClick={toggleSidebar}
-                    title="Hiện menu"
-                    aria-label="Hiện menu"
-                    className="hidden lg:inline-flex relative w-9 h-9 items-center justify-center rounded-xl text-white bg-white/15 hover:bg-white/25 border border-white/25 shrink-0 transition-colors shadow-xs"
-                  >
-                    <PanelLeftOpen className="w-4 h-4" />
-                    {lowStockCount > 0 && (
-                      <span
-                        className="w-2.5 h-2.5 rounded-full bg-amber-300 ring-2 ring-[#0F2A6B] absolute -top-0.5 -right-0.5"
-                        title={`${lowStockCount} cảnh báo tồn kho`}
-                      />
-                    )}
-                  </button>
-                )}
                 <h1 className="text-base sm:text-lg font-extrabold text-white truncate tracking-tight">
                   {activeTitle}
                 </h1>
