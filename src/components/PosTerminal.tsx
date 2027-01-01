@@ -7,6 +7,7 @@ import {
 } from 'firebase/firestore';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Banknote,
   Barcode,
   Camera,
@@ -31,6 +32,7 @@ import {
   PaymentMethod,
   Product,
   PRODUCT_CATEGORIES,
+  PRODUCT_UNITS,
   PromoType,
   SellUnitMode,
   StoreSettings,
@@ -41,6 +43,7 @@ import {
   formatNumber,
   formatVND,
   generateInvoiceCode,
+  getExpiryStatus,
   normalizeSearchText,
 } from '../utils/format';
 import { buildTransferQrPayload } from '../utils/vietqr';
@@ -51,7 +54,11 @@ import {
   matchesProductSearch,
   NormalizedUnitOption,
 } from '../utils/productUnits';
-import { CameraScannerModal } from './CameraScannerModal';
+import {
+  CameraScannerModal,
+  CameraScanResult,
+  unlockScannerAudio,
+} from './CameraScannerModal';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface PosTerminalProps {
@@ -110,6 +117,7 @@ export function PosTerminal({
   const [scanFeedback, setScanFeedback] = useState<{
     ok: boolean;
     text: string;
+    missingCode?: string;
   } | null>(null);
 
   // Mobile/Tablet view switcher so Cart is never pushed down off-screen
@@ -118,7 +126,11 @@ export function PosTerminal({
   useEffect(() => {
     setVisibleLimit(60);
   }, [searchQuery, selectedCategory]);
-  const [showCameraScanner, setShowCameraScanner] = useState(false);
+
+  // Camera scanner target ('pos' | 'quickAdd' | null)
+  const [cameraTarget, setCameraTarget] = useState<'pos' | 'quickAdd' | null>(
+    null
+  );
 
   // Quick custom item modal (retail only; 0₫ promo items are configured in Inventory)
   const [showCustomModal, setShowCustomModal] = useState(false);
@@ -127,6 +139,33 @@ export function PosTerminal({
   const [customPrice, setCustomPrice] = useState('');
   const [customQty, setCustomQty] = useState('1');
 
+  // Quick add real product to Inventory directly from POS
+  const [showQuickAddModal, setShowQuickAddModal] = useState(false);
+  const [qaBarcode, setQaBarcode] = useState('');
+  const [qaName, setQaName] = useState('');
+  const [qaCategory, setQaCategory] = useState<string>(PRODUCT_CATEGORIES[0]);
+  const [qaUnit, setQaUnit] = useState('Cái');
+  const [qaCostPrice, setQaCostPrice] = useState('');
+  const [qaSellPrice, setQaSellPrice] = useState('');
+  const [qaStock, setQaStock] = useState('10');
+  const [qaMinStock, setQaMinStock] = useState('5');
+  const [qaAddToCart, setQaAddToCart] = useState(true);
+  const [qaError, setQaError] = useState<string | null>(null);
+  const [qaSaving, setQaSaving] = useState(false);
+
+  // Quick restock modal for out-of-stock products in POS
+  const [restockTarget, setRestockTarget] = useState<Product | null>(null);
+  const [restockQty, setRestockQty] = useState('10');
+  const [restockSaving, setRestockSaving] = useState(false);
+  const [restockError, setRestockError] = useState<string | null>(null);
+
+  // Cart item unit & conversion editor (e.g. switch Hộp <-> Thùng or 1 Thùng = 24 Hộp)
+  const [unitEditLineKey, setUnitEditLineKey] = useState<string | null>(null);
+  const [ueUnitName, setUeUnitName] = useState('');
+  const [ueConversion, setUeConversion] = useState('1');
+  const [ueSellPrice, setUeSellPrice] = useState('');
+  const [ueError, setUeError] = useState<string | null>(null);
+
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -134,17 +173,30 @@ export function PosTerminal({
   }, [store.autoPrint]);
 
   const categories = useMemo(() => {
-    const dynamic = Array.from(new Set(products.map((p) => p.category))).filter(
-      Boolean
-    );
-    const merged = Array.from(new Set([...PRODUCT_CATEGORIES, ...dynamic]));
+    const seen = new Set<string>(['tất cả']);
+    const merged: string[] = [];
+    for (const raw of [
+      ...PRODUCT_CATEGORIES,
+      ...products.map((p) => p.category ?? ''),
+    ]) {
+      const label = raw.trim();
+      if (!label) continue;
+      const key = label.toLocaleLowerCase('vi');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(label);
+    }
     return ['Tất cả', ...merged];
   }, [products]);
 
   const filteredProducts = useMemo(() => {
     const q = normalizeSearchText(searchQuery);
+    const selectedCatKey = selectedCategory.trim().toLocaleLowerCase('vi');
     return products.filter((p) => {
-      if (selectedCategory !== 'Tất cả' && p.category !== selectedCategory) {
+      if (
+        selectedCategory !== 'Tất cả' &&
+        (p.category ?? '').trim().toLocaleLowerCase('vi') !== selectedCatKey
+      ) {
         return false;
       }
       if (!q) return true;
@@ -312,26 +364,227 @@ export function PosTerminal({
     }
   };
 
-  const handleCameraScan = (code: string) => {
+  const openQuickAddProduct = (prefill?: string) => {
+    const trimmed = (prefill ?? '').trim();
+    const looksLikeBarcode =
+      trimmed.length >= 4 && /^[a-zA-Z0-9-]+$/.test(trimmed) && /\d/.test(trimmed);
+    setQaBarcode(looksLikeBarcode ? trimmed : '');
+    setQaName(looksLikeBarcode ? '' : trimmed);
+    setQaCategory(
+      selectedCategory !== 'Tất cả' ? selectedCategory : PRODUCT_CATEGORIES[0]
+    );
+    setQaUnit('Cái');
+    setQaCostPrice('');
+    setQaSellPrice('');
+    setQaStock('10');
+    setQaMinStock('5');
+    setQaAddToCart(true);
+    setQaError(null);
+    setShowQuickAddModal(true);
+  };
+
+  const handleSaveQuickProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (qaSaving) return;
+
+    const barcode = clampText(
+      qaBarcode.trim() || `SP${Date.now().toString().slice(-6)}`,
+      FIELD_LIMITS.BARCODE_MAX
+    );
+    const name = clampText(qaName, FIELD_LIMITS.PRODUCT_NAME_MAX);
+    const unit = clampText(qaUnit || 'Cái', FIELD_LIMITS.UNIT_MAX);
+    const category = clampText(
+      qaCategory || PRODUCT_CATEGORIES[0],
+      FIELD_LIMITS.CATEGORY_MAX
+    );
+    const costPrice = clampNumber(Number(qaCostPrice) || 0, 0, 1_000_000_000);
+    const sellPrice = clampNumber(Number(qaSellPrice) || 0, 0, 1_000_000_000);
+    const stock = clampNumber(Number(qaStock) || 0, 0, 10_000_000);
+    const minStock = clampNumber(Number(qaMinStock) || 5, 0, 10_000_000);
+
+    if (!name) {
+      setQaError('Vui lòng nhập tên sản phẩm.');
+      return;
+    }
+
+    const dup = findProductAndUnitByBarcode(products, barcode);
+    if (dup) {
+      setQaError(
+        `Mã vạch "${barcode}" đã tồn tại (${dup.product.name}).`
+      );
+      return;
+    }
+
+    setQaSaving(true);
+    setQaError(null);
+
+    try {
+      const batch = writeBatch(db);
+      const prodRef = doc(collection(db, 'stores', storeId, 'products'));
+      const payload = {
+        ownerId: storeId,
+        barcode,
+        extraBarcodes: [],
+        extraUnits: [],
+        name,
+        category,
+        unit,
+        packUnit: '',
+        unitsPerPack: 1,
+        packSellPrice: 0,
+        promoType: 'none' as PromoType,
+        promoPrice: 0,
+        promoBuyQty: 1,
+        promoGiftQty: 0,
+        promoLabel: '',
+        costPrice,
+        sellPrice,
+        stock,
+        minStock,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      batch.set(prodRef, payload);
+
+      if (stock > 0) {
+        const moveRef = doc(collection(db, 'stores', storeId, 'stockMovements'));
+        batch.set(moveRef, {
+          ownerId: storeId,
+          productId: prodRef.id,
+          productName: name,
+          type: 'import',
+          quantityDelta: stock,
+          stockAfter: stock,
+          note: 'Thêm nhanh từ quầy bán hàng',
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+
+      if (qaAddToCart) {
+        const newProd: Product = {
+          id: prodRef.id,
+          ownerId: storeId,
+          barcode,
+          extraBarcodes: [],
+          extraUnits: [],
+          name,
+          category,
+          unit,
+          packUnit: '',
+          unitsPerPack: 1,
+          packSellPrice: 0,
+          promoType: 'none',
+          promoPrice: 0,
+          promoBuyQty: 1,
+          promoGiftQty: 0,
+          promoLabel: '',
+          costPrice,
+          sellPrice,
+          stock,
+          minStock,
+          createdAt: null,
+          updatedAt: null,
+        };
+        const units = getProductUnits(newProd);
+        addToCart(newProd, units[0]);
+      }
+
+      setShowQuickAddModal(false);
+      setSearchQuery('');
+      setScanFeedback({
+        ok: true,
+        text: qaAddToCart
+          ? `Đã thêm "${name}" vào kho & đơn hàng`
+          : `Đã thêm "${name}" vào kho`,
+      });
+    } catch (err) {
+      console.error('Quick add product failed:', err);
+      setQaError('Không thể lưu sản phẩm. Vui lòng thử lại.');
+    } finally {
+      setQaSaving(false);
+    }
+  };
+
+  const handleQuickRestock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restockTarget || restockSaving) return;
+    const delta = clampNumber(Number(restockQty) || 0, 1, 10_000_000);
+    if (delta <= 0) {
+      setRestockError('Số lượng nhập thêm phải lớn hơn 0.');
+      return;
+    }
+
+    setRestockSaving(true);
+    setRestockError(null);
+
+    try {
+      const nextStock = Math.min(10_000_000, restockTarget.stock + delta);
+      const batch = writeBatch(db);
+      const productRef = doc(db, 'stores', storeId, 'products', restockTarget.id);
+      batch.update(productRef, {
+        stock: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+
+      const moveRef = doc(collection(db, 'stores', storeId, 'stockMovements'));
+      batch.set(moveRef, {
+        ownerId: storeId,
+        productId: restockTarget.id,
+        productName: clampText(restockTarget.name, FIELD_LIMITS.PRODUCT_NAME_MAX),
+        type: 'import',
+        quantityDelta: delta,
+        stockAfter: nextStock,
+        note: clampText(
+          `Nhập nhanh ${delta} ${restockTarget.unit} tại quầy bán`,
+          FIELD_LIMITS.NOTE_MAX
+        ),
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      setScanFeedback({
+        ok: true,
+        text: `Đã nhập +${formatNumber(delta)} ${restockTarget.unit} cho ${restockTarget.name}`,
+      });
+      setRestockTarget(null);
+      setRestockQty('10');
+    } catch (err) {
+      console.error('Quick restock failed:', err);
+      setRestockError('Không thể cập nhật tồn kho. Vui lòng thử lại.');
+    } finally {
+      setRestockSaving(false);
+    }
+  };
+
+  const handleCameraScan = (code: string): CameraScanResult | void => {
+    if (cameraTarget === 'quickAdd') {
+      setQaBarcode(code);
+      setCameraTarget(null);
+      return { ok: true, message: `Đã lấy mã: ${code}` };
+    }
+
     const matched = findProductAndUnitByBarcode(products, code);
     if (matched) {
       addToCart(matched.product, matched.unitOption);
-      setScanFeedback({
-        ok: true,
-        text: `Camera đã thêm: ${matched.product.name} (${matched.unitOption.unit})`,
-      });
-    } else {
-      setSearchQuery(code);
-      setScanFeedback({
-        ok: false,
-        text: `Không thấy mã "${code}" trong kho`,
-      });
+      const msg = `Đã thêm: ${matched.product.name} (${matched.unitOption.unit})`;
+      setScanFeedback({ ok: true, text: msg });
+      return { ok: true, message: msg };
     }
+
+    setSearchQuery(code);
+    const missMsg = `Không tìm thấy sản phẩm có mã "${code}"`;
+    setScanFeedback({ ok: false, text: missMsg, missingCode: code });
+    return { ok: false, message: missMsg };
   };
 
   useEffect(() => {
     if (!scanFeedback) return;
-    const t = setTimeout(() => setScanFeedback(null), 2200);
+    const t = setTimeout(
+      () => setScanFeedback(null),
+      scanFeedback.ok ? 2500 : 5000
+    );
     return () => clearTimeout(t);
   }, [scanFeedback]);
 
@@ -358,6 +611,216 @@ export function PosTerminal({
           : c
       )
     );
+  };
+
+  const getCartItemBaseInfo = (item: CartItem) => {
+    const catalogProduct = item.isCustom
+      ? undefined
+      : products.find((p) => p.id === item.productId);
+    const prevConv = Math.max(1, item.unitConversion || 1);
+    const baseUnitName =
+      catalogProduct?.unit ||
+      item.baseUnitName ||
+      item.unit.replace(/\s*\(\d+.*?\)\s*$/, '').trim() ||
+      'Cái';
+    const baseCostPrice = catalogProduct
+      ? catalogProduct.costPrice
+      : item.costPrice / prevConv;
+    const promoType: PromoType =
+      catalogProduct?.promoType ?? item.promoType ?? 'none';
+    const baseOriginalPrice = catalogProduct
+      ? catalogProduct.sellPrice
+      : item.originalPrice / prevConv;
+    const baseSellPrice =
+      promoType === 'free'
+        ? 0
+        : catalogProduct
+        ? promoType === 'discount_price'
+          ? catalogProduct.promoPrice ?? catalogProduct.sellPrice
+          : catalogProduct.sellPrice
+        : item.sellPrice / prevConv;
+
+    return {
+      catalogProduct,
+      baseUnitName,
+      baseCostPrice,
+      baseOriginalPrice,
+      baseSellPrice,
+      promoType,
+    };
+  };
+
+  const unitEditItem = useMemo(
+    () =>
+      unitEditLineKey
+        ? cart.find((c) => c.lineKey === unitEditLineKey) ?? null
+        : null,
+    [cart, unitEditLineKey]
+  );
+
+  const openCartUnitEditor = (item: CartItem) => {
+    const cleanName = item.unit.replace(/\s*\(\d+.*?\)\s*$/, '').trim();
+    setUnitEditLineKey(item.lineKey);
+    setUeUnitName(cleanName || item.baseUnitName || 'Hộp');
+    setUeConversion(String(Math.max(1, item.unitConversion || 1)));
+    setUeSellPrice(String(Math.max(0, Math.round(item.sellPrice))));
+    setUeError(null);
+  };
+
+  const switchCartItemToUnit = (
+    item: CartItem,
+    unitOption: NormalizedUnitOption
+  ) => {
+    const { catalogProduct, baseUnitName, promoType } =
+      getCartItemBaseInfo(item);
+    const effectiveMode: SellUnitMode = unitOption.isBase ? 'base' : 'pack';
+    const conversion = Math.max(1, unitOption.conversion);
+    const unitLabel = unitOption.isBase
+      ? unitOption.unit
+      : `${unitOption.unit} (${conversion} ${baseUnitName})`;
+    const unitSellPrice = promoType === 'free' ? 0 : unitOption.sellPrice;
+    const targetLineKey = `${item.productId}__${unitOption.key}`;
+    const baseCostPrice = catalogProduct
+      ? catalogProduct.costPrice
+      : item.costPrice / Math.max(1, item.unitConversion || 1);
+
+    setCart((prev) => {
+      const hasMergeTarget =
+        targetLineKey !== item.lineKey &&
+        prev.some((c) => c.lineKey === targetLineKey);
+
+      if (hasMergeTarget) {
+        return prev
+          .filter((c) => c.lineKey !== item.lineKey)
+          .map((c) => {
+            if (c.lineKey !== targetLineKey) return c;
+            const nextQty = Math.min(9999, c.qty + item.qty);
+            return {
+              ...c,
+              qty: nextQty,
+              giftQty: computeGiftQty(
+                nextQty,
+                c.promoType,
+                c.promoBuyQty,
+                c.promoGiftQty,
+                effectiveMode
+              ),
+            };
+          });
+      }
+
+      return prev.map((c) => {
+        if (c.lineKey !== item.lineKey) return c;
+        return {
+          ...c,
+          lineKey: targetLineKey,
+          sellMode: effectiveMode,
+          unitConversion: conversion,
+          barcode: unitOption.barcode || c.barcode,
+          unit: unitLabel,
+          baseUnitName,
+          costPrice: baseCostPrice * conversion,
+          originalPrice: unitOption.originalPrice,
+          sellPrice: unitSellPrice,
+          giftQty: computeGiftQty(
+            c.qty,
+            c.promoType,
+            c.promoBuyQty,
+            c.promoGiftQty,
+            effectiveMode
+          ),
+        };
+      });
+    });
+  };
+
+  const applyCartUnitEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitEditItem) return;
+
+    const unitName = clampText(ueUnitName.trim(), FIELD_LIMITS.UNIT_MAX);
+    if (!unitName) {
+      setUeError('Vui lòng nhập tên đơn vị (ví dụ: Thùng, Hộp, Vỉ...).');
+      return;
+    }
+
+    const conversion = clampNumber(
+      Math.round(Number(ueConversion.replace(/[^\d]/g, '')) || 0),
+      1,
+      10000
+    );
+    if (conversion < 1) {
+      setUeError('Số lượng quy đổi phải lớn hơn hoặc bằng 1.');
+      return;
+    }
+
+    const rawPriceText = ueSellPrice.replace(/[^\d]/g, '');
+    const sellPrice = clampNumber(Number(rawPriceText) || 0, 0, 1_000_000_000);
+    if (!unitEditItem.isPromo && sellPrice <= 0) {
+      setUeError('Vui lòng nhập đơn giá bán hợp lệ cho đơn vị này.');
+      return;
+    }
+
+    const { baseUnitName, baseCostPrice, baseOriginalPrice, promoType } =
+      getCartItemBaseInfo(unitEditItem);
+    const effectiveMode: SellUnitMode = conversion > 1 ? 'pack' : 'base';
+    const unitLabel =
+      conversion > 1 ? `${unitName} (${conversion} ${baseUnitName})` : unitName;
+    const effectivePrice = promoType === 'free' ? 0 : sellPrice;
+    const origPrice =
+      conversion > 1 ? Math.max(sellPrice, baseOriginalPrice * conversion) : Math.max(sellPrice, baseOriginalPrice);
+    const newLineKey = `${unitEditItem.productId}__custom_${unitName.toLowerCase()}_${conversion}_${effectivePrice}`;
+
+    setCart((prev) => {
+      const hasMergeTarget =
+        newLineKey !== unitEditItem.lineKey &&
+        prev.some((c) => c.lineKey === newLineKey);
+
+      if (hasMergeTarget) {
+        return prev
+          .filter((c) => c.lineKey !== unitEditItem.lineKey)
+          .map((c) => {
+            if (c.lineKey !== newLineKey) return c;
+            const nextQty = Math.min(9999, c.qty + unitEditItem.qty);
+            return {
+              ...c,
+              qty: nextQty,
+              giftQty: computeGiftQty(
+                nextQty,
+                c.promoType,
+                c.promoBuyQty,
+                c.promoGiftQty,
+                effectiveMode
+              ),
+            };
+          });
+      }
+
+      return prev.map((c) => {
+        if (c.lineKey !== unitEditItem.lineKey) return c;
+        return {
+          ...c,
+          lineKey: newLineKey,
+          sellMode: effectiveMode,
+          unitConversion: conversion,
+          unit: unitLabel,
+          baseUnitName,
+          costPrice: baseCostPrice * conversion,
+          originalPrice: origPrice,
+          sellPrice: effectivePrice,
+          giftQty: computeGiftQty(
+            c.qty,
+            c.promoType,
+            c.promoBuyQty,
+            c.promoGiftQty,
+            effectiveMode
+          ),
+        };
+      });
+    });
+
+    setUnitEditLineKey(null);
+    setUeError(null);
   };
 
   const handleAddCustomItem = (e: React.FormEvent) => {
@@ -576,8 +1039,14 @@ export function PosTerminal({
         e.preventDefault();
         void handleCheckout();
       } else if (e.key === 'Escape') {
-        if (showCameraScanner) {
-          setShowCameraScanner(false);
+        if (cameraTarget) {
+          setCameraTarget(null);
+        } else if (unitEditLineKey) {
+          setUnitEditLineKey(null);
+        } else if (showQuickAddModal) {
+          setShowQuickAddModal(false);
+        } else if (restockTarget) {
+          setRestockTarget(null);
         } else if (showCustomModal) {
           setShowCustomModal(false);
         } else if (searchQuery) {
@@ -619,28 +1088,35 @@ export function PosTerminal({
         </button>
       </div>
 
-      {/* Desktop 50 / 50 Split (lg:grid-cols-2 -> Order panel takes exact 1/2 screen) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
-        {/* LEFT HALF (1/2 Desktop): Search, Camera Scan, Categories & Catalog */}
+      {/* Desktop 1/3 Catalog + 2/3 Selling/Order Split */}
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-4 items-start">
+        {/* LEFT 1/3: Search, Icon Camera, Quick Add & Product Details */}
         <div
-          className={`space-y-3.5 ${
+          className={`space-y-3 min-w-0 ${
             mobilePane === 'cart' ? 'hidden lg:block' : 'block'
           }`}
         >
-          <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
-            <div className="flex flex-wrap sm:flex-nowrap gap-2">
+          <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
+            <div className="flex gap-1.5">
               <form
                 onSubmit={handleBarcodeOrSearchSubmit}
-                className="relative flex-1 min-w-[180px]"
+                autoComplete="off"
+                className="relative flex-1 min-w-0"
               >
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={searchInputRef}
-                  type="text"
+                  type="search"
+                  name="pos_search_q"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  enterKeyHint="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Quét mã vạch / tên hàng (F2)..."
-                  className="w-full h-10 pl-9 pr-16 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-600 transition-colors"
+                  placeholder="Quét mã / tên hàng (F2)..."
+                  className="w-full h-10 pl-9 pr-8 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-600 transition-colors"
                   autoFocus
                 />
                 {searchQuery ? (
@@ -653,42 +1129,68 @@ export function PosTerminal({
                     <X className="w-4 h-4" />
                   </button>
                 ) : (
-                  <span className="hidden sm:inline-flex items-center gap-1 absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-mono text-slate-400 pointer-events-none">
-                    <Barcode className="w-3.5 h-3.5" />
-                    Enter
+                  <span className="hidden xl:inline-flex items-center absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">
+                    <Barcode className="w-4 h-4" />
                   </span>
                 )}
               </form>
 
               <button
                 type="button"
-                onClick={() => setShowCameraScanner(true)}
-                className="h-10 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                onClick={() => {
+                  unlockScannerAudio();
+                  setCameraTarget('pos');
+                }}
+                title="Quét mã vạch bằng Camera"
+                aria-label="Quét mã vạch bằng Camera"
+                className="w-10 h-10 inline-flex items-center justify-center text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors shrink-0"
               >
                 <Camera className="w-4 h-4" />
-                Quét Camera
               </button>
+            </div>
 
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => openQuickAddProduct(searchQuery)}
+                className="flex-1 h-9 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Thêm SP
+              </button>
               <button
                 type="button"
                 onClick={() => setShowCustomModal(true)}
-                className="h-10 px-3 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="flex-1 h-9 px-2.5 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
               >
-                <PackagePlus className="w-4 h-4 text-emerald-600" />
+                <PackagePlus className="w-3.5 h-3.5 text-emerald-600" />
                 Hàng lẻ
               </button>
             </div>
 
             {scanFeedback && (
               <div
-                className={`flex items-center gap-2 text-xs font-medium rounded-lg px-3 py-1.5 border ${
+                className={`flex items-center justify-between gap-2 text-xs font-medium rounded-lg px-2.5 py-1.5 border ${
                   scanFeedback.ok
                     ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
-                    : 'text-amber-800 bg-amber-50 border-amber-200'
+                    : 'text-amber-900 bg-amber-50 border-amber-200'
                 }`}
               >
-                <Check className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{scanFeedback.text}</span>
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{scanFeedback.text}</span>
+                </span>
+                {!scanFeedback.ok && scanFeedback.missingCode && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openQuickAddProduct(scanFeedback.missingCode)
+                    }
+                    className="px-2 py-0.5 text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded shrink-0 whitespace-nowrap"
+                  >
+                    + Thêm
+                  </button>
+                )}
               </div>
             )}
 
@@ -701,7 +1203,7 @@ export function PosTerminal({
                     key={cat}
                     type="button"
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-slate-900 text-white'
                         : 'bg-slate-100 text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
@@ -714,55 +1216,73 @@ export function PosTerminal({
             </div>
           </div>
 
-          {/* Product List / Grid — Compact on mobile, crisp 2-col cards on desktop */}
+          {/* Product List / Grid — 1 col in desktop 1/3 rail, 2 col on tablet */}
           {loadingProducts ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
               {Array.from({ length: 6 }).map((_, i) => (
                 <div
                   key={i}
-                  className="bg-white border border-slate-200 rounded-xl p-3.5 h-28 animate-pulse space-y-2.5"
+                  className="bg-white border border-slate-200 rounded-xl p-3.5 h-24 animate-pulse space-y-2.5"
                 >
                   <div className="h-3 w-20 bg-slate-200 rounded" />
                   <div className="h-4 w-full bg-slate-200 rounded" />
-                  <div className="h-8 w-full bg-slate-200 rounded" />
+                  <div className="h-7 w-full bg-slate-200 rounded" />
                 </div>
               ))}
             </div>
           ) : products.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-4">
-              <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+            <div className="bg-white border border-slate-200 rounded-xl p-6 text-center space-y-3">
+              <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
                 <ShoppingBag className="w-5 h-5" />
               </div>
-              <div className="space-y-1 max-w-md mx-auto">
-                <h3 className="text-base font-semibold text-slate-900">
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-slate-900">
                   Kho hàng đang trống
                 </h3>
-                <p className="text-sm text-slate-500">
-                  Thêm sản phẩm trong Quản lý kho, nhập từ Excel hoặc nạp nhanh 10 mặt hàng mẫu.
+                <p className="text-xs text-slate-500">
+                  Thêm sản phẩm trực tiếp hoặc nạp nhanh dữ liệu mẫu.
                 </p>
               </div>
-              {!store.seeded && onSeedSample && (
+              <div className="flex flex-col gap-2">
                 <button
                   type="button"
-                  onClick={onSeedSample}
-                  disabled={seeding}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                  onClick={() => openQuickAddProduct('')}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
                 >
-                  {seeding ? 'Đang nạp dữ liệu...' : 'Nạp 10 mặt hàng mẫu'}
+                  <Plus className="w-3.5 h-3.5" />
+                  Thêm sản phẩm mới
                 </button>
-              )}
+                {!store.seeded && onSeedSample && (
+                  <button
+                    type="button"
+                    onClick={onSeedSample}
+                    disabled={seeding}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg"
+                  >
+                    {seeding ? 'Đang nạp...' : 'Nạp 10 mặt hàng mẫu'}
+                  </button>
+                )}
+              </div>
             </div>
           ) : filteredProducts.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-2">
+            <div className="bg-white border border-slate-200 rounded-xl p-6 text-center space-y-3">
               <p className="text-sm font-medium text-slate-900">
                 Không tìm thấy mặt hàng phù hợp
               </p>
               <p className="text-xs text-slate-500">
-                Thử từ khóa khác, quét lại bằng Camera hoặc thêm mặt hàng lẻ.
+                Thêm sản phẩm này vào kho để bán và theo dõi tồn ngay.
               </p>
+              <button
+                type="button"
+                onClick={() => openQuickAddProduct(searchQuery)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Thêm vào kho ngay
+              </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 lg:max-h-[calc(100vh-14.5rem)] lg:overflow-y-auto lg:pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 lg:max-h-[calc(100vh-16rem)] lg:overflow-y-auto lg:pr-1">
               {filteredProducts.slice(0, visibleLimit).map((product) => {
                 const outOfStock = product.stock <= 0;
                 const lowStock = !outOfStock && product.stock <= product.minStock;
@@ -806,11 +1326,24 @@ export function PosTerminal({
                                 : 'text-slate-500'
                             }`}
                           >
-                            {outOfStock
-                              ? 'Hết hàng'
-                              : `Tồn ${formatNumber(product.stock)} ${
-                                  product.unit
-                                }`}
+                            {outOfStock ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span>Hết hàng</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRestockTarget(product);
+                                    setRestockQty('10');
+                                    setRestockError(null);
+                                  }}
+                                  className="text-[10.5px] font-semibold text-emerald-700 hover:text-emerald-800 underline underline-offset-2"
+                                >
+                                  +Nhập
+                                </button>
+                              </span>
+                            ) : (
+                              `Tồn ${formatNumber(product.stock)} ${product.unit}`
+                            )}
                           </span>
                         </div>
                         {promoType !== 'none' && (
@@ -825,6 +1358,32 @@ export function PosTerminal({
                               : product.promoLabel || 'Đang giảm giá'}
                           </div>
                         )}
+                        {(product.batchNumber || product.expiryDate) && (() => {
+                          const exp = getExpiryStatus(product.expiryDate);
+                          if (exp.status === 'none' && !product.batchNumber) return null;
+                          return (
+                            <div className="text-[10.5px] mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                              {product.batchNumber && (
+                                <span className="font-mono text-slate-400">
+                                  Lô {product.batchNumber}
+                                </span>
+                              )}
+                              {exp.status !== 'none' && (
+                                <span
+                                  className={`font-medium ${
+                                    exp.status === 'expired'
+                                      ? 'text-rose-600'
+                                      : exp.status === 'expiring_soon'
+                                      ? 'text-amber-700'
+                                      : 'text-slate-400'
+                                  }`}
+                                >
+                                  {exp.label}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                       {qtyInCartBase > 0 && (
                         <span className="font-mono text-[11px] font-bold text-emerald-700 shrink-0 tabular-nums">
@@ -887,7 +1446,7 @@ export function PosTerminal({
                 <button
                   type="button"
                   onClick={() => setVisibleLimit((prev) => prev + 60)}
-                  className="sm:col-span-2 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition-colors tabular-nums"
+                  className="sm:col-span-2 lg:col-span-1 py-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl transition-colors tabular-nums"
                 >
                   Xem thêm ({formatNumber(filteredProducts.length - visibleLimit)}{' '}
                   mặt hàng còn lại)
@@ -927,11 +1486,15 @@ export function PosTerminal({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowCameraScanner(true)}
-                className="lg:hidden px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 rounded-lg inline-flex items-center gap-1"
+                onClick={() => {
+                  unlockScannerAudio();
+                  setCameraTarget('pos');
+                }}
+                title="Quét mã vạch bằng Camera"
+                aria-label="Quét mã vạch bằng Camera"
+                className="lg:hidden w-9 h-9 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg inline-flex items-center justify-center shrink-0"
               >
-                <Camera className="w-3.5 h-3.5" />
-                Quét
+                <Camera className="w-4 h-4" />
               </button>
               {cart.length > 0 && (
                 <button
@@ -976,13 +1539,28 @@ export function PosTerminal({
                   !item.isCustom && totalBaseNeeded > item.availableStock;
                 const hasDiscount =
                   !item.isPromo && item.originalPrice > item.sellPrice;
+                const catalogProduct = item.isCustom
+                  ? undefined
+                  : products.find((p) => p.id === item.productId);
+                const configuredUnits = catalogProduct
+                  ? getProductUnits(catalogProduct)
+                  : [];
+                const activeConfiguredKey = configuredUnits.find(
+                  (u) =>
+                    u.conversion === item.unitConversion &&
+                    (u.isBase
+                      ? item.unit.trim() === u.unit.trim()
+                      : item.unit.startsWith(u.unit))
+                )?.key;
+                const baseUnitLabel =
+                  catalogProduct?.unit || item.baseUnitName || item.unit;
 
                 return (
                   <div
                     key={item.lineKey}
                     className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5"
                   >
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-baseline gap-1.5">
                         <span className="font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
                           {idx + 1}.
@@ -996,7 +1574,8 @@ export function PosTerminal({
                           </span>
                         )}
                       </div>
-                      <div className="text-xs text-slate-500 font-mono tabular-nums pl-4 flex flex-wrap items-baseline gap-x-1.5">
+
+                      <div className="pl-4 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 font-mono tabular-nums">
                         {item.isPromo ? (
                           <span>
                             0 ₫ / {item.unit}
@@ -1022,6 +1601,57 @@ export function PosTerminal({
                             )}
                           </>
                         )}
+
+                        {configuredUnits.length > 1 ? (
+                          <select
+                            value={activeConfiguredKey ?? '__custom__'}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val === '__custom__') {
+                                openCartUnitEditor(item);
+                                return;
+                              }
+                              const chosen = configuredUnits.find(
+                                (u) => u.key === val
+                              );
+                              if (chosen) {
+                                switchCartItemToUnit(item, chosen);
+                              }
+                            }}
+                            title="Chọn đơn vị bán (Hộp / Vỉ / Thùng)"
+                            aria-label="Chọn đơn vị bán"
+                            className="font-sans h-6 px-1.5 text-[11px] font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-md focus:outline-none focus:border-emerald-600 cursor-pointer"
+                          >
+                            {configuredUnits.map((u) => (
+                              <option key={u.key} value={u.key}>
+                                {u.isBase
+                                  ? u.unit
+                                  : `${u.unit} (x${u.conversion})`}
+                              </option>
+                            ))}
+                            <option value="__custom__">
+                              {activeConfiguredKey
+                                ? 'Quy đổi khác...'
+                                : `${item.unit} (Sửa...)`}
+                            </option>
+                          </select>
+                        ) : null}
+
+                        <button
+                          type="button"
+                          onClick={() => openCartUnitEditor(item)}
+                          title="Đổi loại đơn vị (Thùng / Hộp) hoặc nhập số lượng quy đổi"
+                          className="font-sans h-6 px-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md transition-colors whitespace-nowrap"
+                        >
+                          <ArrowLeftRight className="w-3 h-3" />
+                          <span>Đổi ĐVT</span>
+                        </button>
+
+                        {item.unitConversion > 1 && (
+                          <span className="font-sans text-[11px] font-medium text-slate-500">
+                            · Xuất {formatNumber(totalBaseNeeded)} {baseUnitLabel}
+                          </span>
+                        )}
                         {item.promoLabel && (
                           <span className="font-sans text-[11px] text-amber-700 font-medium">
                             · {item.promoLabel}
@@ -1029,7 +1659,7 @@ export function PosTerminal({
                         )}
                         {giftQty > 0 && (
                           <span className="font-sans text-[11px] text-amber-700 font-semibold">
-                            · + Tặng {giftQty} {item.baseUnitName || item.unit} (0₫)
+                            · + Tặng {giftQty} {baseUnitLabel} (0₫)
                           </span>
                         )}
                         {overStock && (
@@ -1318,12 +1948,271 @@ export function PosTerminal({
 
       {/* Camera Barcode Scanner Modal */}
       <CameraScannerModal
-        open={showCameraScanner}
-        onClose={() => setShowCameraScanner(false)}
+        open={cameraTarget !== null}
+        onClose={() => setCameraTarget(null)}
         onScanCode={handleCameraScan}
-        continuous={true}
-        title="Quét mã vạch sản phẩm bằng Camera"
+        continuous={cameraTarget === 'pos'}
+        title={
+          cameraTarget === 'quickAdd'
+            ? 'Quét mã vạch sản phẩm mới'
+            : 'Quét mã vạch bán hàng'
+        }
       />
+
+      {/* Quick Add Product to Inventory Modal */}
+      {showQuickAddModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Thêm sản phẩm nhanh vào kho
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowQuickAddModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveQuickProduct} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Mã vạch / SKU (để trống sẽ tự tạo)
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    maxLength={FIELD_LIMITS.BARCODE_MAX}
+                    value={qaBarcode}
+                    onChange={(e) => setQaBarcode(e.target.value)}
+                    placeholder="Quét hoặc nhập mã..."
+                    className="flex-1 h-10 px-3 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      unlockScannerAudio();
+                      setCameraTarget('quickAdd');
+                    }}
+                    title="Quét mã vạch bằng Camera"
+                    aria-label="Quét mã vạch bằng Camera"
+                    className="w-10 h-10 inline-flex items-center justify-center bg-slate-900 hover:bg-slate-800 text-white rounded-lg shrink-0"
+                  >
+                    <Camera className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Tên sản phẩm
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={FIELD_LIMITS.PRODUCT_NAME_MAX}
+                  value={qaName}
+                  onChange={(e) => setQaName(e.target.value)}
+                  placeholder="Ví dụ: Nước suối Aquafina 500ml"
+                  className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  autoFocus
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Danh mục
+                  </label>
+                  <select
+                    value={qaCategory}
+                    onChange={(e) => setQaCategory(e.target.value)}
+                    className="w-full h-10 px-2.5 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  >
+                    {PRODUCT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Đơn vị lẻ
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    list="pos-unit-options"
+                    maxLength={FIELD_LIMITS.UNIT_MAX}
+                    value={qaUnit}
+                    onChange={(e) => setQaUnit(e.target.value)}
+                    placeholder="Hộp, Vỉ, Viên, Gói..."
+                    className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Giá nhập lẻ (₫)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={qaCostPrice}
+                    onChange={(e) => setQaCostPrice(e.target.value)}
+                    placeholder="0"
+                    className="w-full h-10 px-3 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Giá bán lẻ (₫)
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    value={qaSellPrice}
+                    onChange={(e) => setQaSellPrice(e.target.value)}
+                    placeholder="10000"
+                    className="w-full h-10 px-3 text-sm font-mono font-semibold border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Tồn kho ban đầu
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={qaStock}
+                    onChange={(e) => setQaStock(e.target.value)}
+                    className="w-full h-10 px-3 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Mức báo sắp hết
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={qaMinStock}
+                    onChange={(e) => setQaMinStock(e.target.value)}
+                    className="w-full h-10 px-3 text-sm font-mono border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={qaAddToCart}
+                  onChange={(e) => setQaAddToCart(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-emerald-600"
+                />
+                <span>Thêm luôn 1 vào đơn hàng hiện tại sau khi lưu</span>
+              </label>
+
+              {qaError && (
+                <div className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                  {qaError}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickAddModal(false)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={qaSaving}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg"
+                >
+                  {qaSaving ? 'Đang lưu...' : 'Lưu vào kho'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Restock Modal from POS */}
+      {restockTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl max-w-sm w-full p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                Nhập nhanh tồn kho
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRestockTarget(null)}
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs space-y-0.5">
+              <div className="font-semibold text-slate-900">
+                {restockTarget.name}
+              </div>
+              <div className="text-slate-500 font-mono tabular-nums">
+                Tồn hiện tại: {formatNumber(restockTarget.stock)}{' '}
+                {restockTarget.unit}
+              </div>
+            </div>
+            <form onSubmit={handleQuickRestock} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Số lượng nhập thêm ({restockTarget.unit})
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  value={restockQty}
+                  onChange={(e) => setRestockQty(e.target.value)}
+                  className="w-full h-10 px-3 text-sm font-mono font-semibold border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  autoFocus
+                />
+              </div>
+              {restockError && (
+                <div className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                  {restockError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRestockTarget(null)}
+                  className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={restockSaving}
+                  className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg"
+                >
+                  {restockSaving ? 'Đang nhập...' : 'Xác nhận nhập'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Custom Quick Retail Item Modal */}
       {showCustomModal && (
@@ -1392,6 +2281,7 @@ export function PosTerminal({
                   </label>
                   <input
                     type="text"
+                    list="pos-unit-options"
                     maxLength={FIELD_LIMITS.UNIT_MAX}
                     value={customUnit}
                     onChange={(e) => setCustomUnit(e.target.value)}
@@ -1418,6 +2308,323 @@ export function PosTerminal({
           </div>
         </div>
       )}
+
+      {/* Cart Item Unit & Conversion Editor Modal (Thùng / Hộp / 1 Thùng = 24 Hộp) */}
+      {unitEditItem &&
+        (() => {
+          const { catalogProduct, baseUnitName, baseSellPrice, promoType } =
+            getCartItemBaseInfo(unitEditItem);
+          const configuredUnits = catalogProduct
+            ? getProductUnits(catalogProduct)
+            : [];
+          const parsedConv = clampNumber(
+            Math.round(Number(ueConversion.replace(/[^\d]/g, '')) || 1),
+            1,
+            10000
+          );
+          const parsedPrice = clampNumber(
+            Number(ueSellPrice.replace(/[^\d]/g, '')) || 0,
+            0,
+            1_000_000_000
+          );
+          const previewBaseDeduct = unitEditItem.qty * parsedConv;
+          const previewLineTotal =
+            promoType === 'free' ? 0 : unitEditItem.qty * parsedPrice;
+
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+              <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-5 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-base font-bold text-slate-900">
+                      Đổi đơn vị &amp; quy đổi
+                    </h3>
+                    <p className="text-xs text-slate-500 truncate mt-0.5">
+                      {unitEditItem.name} · SL hiện tại: {unitEditItem.qty}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUnitEditLineKey(null)}
+                    className="p-1 text-slate-400 hover:text-slate-700 shrink-0"
+                    aria-label="Đóng"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {configuredUnits.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
+                      Đơn vị có sẵn trong kho
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {configuredUnits.map((u) => (
+                        <button
+                          key={u.key}
+                          type="button"
+                          onClick={() => {
+                            setUeUnitName(u.unit);
+                            setUeConversion(String(u.conversion));
+                            setUeSellPrice(
+                              String(Math.round(u.sellPrice))
+                            );
+                            setUeError(null);
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 border border-slate-200 hover:border-emerald-300 rounded-lg transition-colors"
+                        >
+                          {u.isBase
+                            ? `${u.unit} (1)`
+                            : `${u.unit} (${u.conversion} ${baseUnitName})`}{' '}
+                          · {formatVND(u.sellPrice)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <form onSubmit={applyCartUnitEdit} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Loại đơn vị bán
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={FIELD_LIMITS.UNIT_MAX}
+                      list="pos-unit-options"
+                      value={ueUnitName}
+                      onChange={(e) => {
+                        setUeUnitName(e.target.value);
+                        setUeError(null);
+                      }}
+                      placeholder="VD: Thùng, Hộp, Vỉ, Viên, Ống, Tuýp..."
+                      className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {[
+                        'Thùng',
+                        'Hộp',
+                        'Vỉ',
+                        'Viên',
+                        'Ống',
+                        'Tuýp',
+                        'Lọ',
+                        'Lốc',
+                        'Gói',
+                        'Chai',
+                        'Cuộn',
+                        'Miếng',
+                        'Cái',
+                      ].map(
+                        (preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => {
+                              setUeUnitName(preset);
+                              if (
+                                preset === 'Thùng' &&
+                                parsedConv === 1
+                              ) {
+                                const suggestedConv = 24;
+                                setUeConversion(String(suggestedConv));
+                                setUeSellPrice(
+                                  String(
+                                    Math.round(baseSellPrice * suggestedConv)
+                                  )
+                                );
+                              } else if (
+                                preset === 'Lốc' &&
+                                parsedConv === 1
+                              ) {
+                                const suggestedConv = 6;
+                                setUeConversion(String(suggestedConv));
+                                setUeSellPrice(
+                                  String(
+                                    Math.round(baseSellPrice * suggestedConv)
+                                  )
+                                );
+                              } else if (
+                                preset === 'Vỉ' &&
+                                parsedConv === 1
+                              ) {
+                                const suggestedConv = 4;
+                                setUeConversion(String(suggestedConv));
+                                setUeSellPrice(
+                                  String(
+                                    Math.round(baseSellPrice * suggestedConv)
+                                  )
+                                );
+                              } else if (
+                                preset === baseUnitName &&
+                                parsedConv !== 1
+                              ) {
+                                setUeConversion('1');
+                                setUeSellPrice(
+                                  String(Math.round(baseSellPrice))
+                                );
+                              }
+                              setUeError(null);
+                            }}
+                            className={`px-2 py-1 text-[11px] font-medium rounded-md border transition-colors ${
+                              ueUnitName.trim().toLowerCase() ===
+                              preset.toLowerCase()
+                                ? 'bg-slate-900 text-white border-slate-900'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            {preset}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Số lượng quy đổi (1 {ueUnitName.trim() || 'đơn vị'} = ?{' '}
+                      {baseUnitName})
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      max={10000}
+                      value={ueConversion}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setUeConversion(raw);
+                        const convNum = Math.round(Number(raw) || 0);
+                        if (convNum >= 1 && promoType !== 'free') {
+                          setUeSellPrice(
+                            String(Math.round(baseSellPrice * convNum))
+                          );
+                        }
+                        setUeError(null);
+                      }}
+                      className="w-full h-10 px-3 text-sm font-mono font-semibold border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 tabular-nums"
+                    />
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {[1, 4, 6, 12, 24, 30, 48].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => {
+                            setUeConversion(String(n));
+                            if (promoType !== 'free') {
+                              setUeSellPrice(
+                                String(Math.round(baseSellPrice * n))
+                              );
+                            }
+                            setUeError(null);
+                          }}
+                          className={`px-2 py-1 text-[11px] font-mono font-semibold rounded-md border transition-colors ${
+                            parsedConv === n
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          {n === 1 ? '1 (lẻ)' : `x${n}`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Đơn giá bán cho 1 {ueUnitName.trim() || 'đơn vị'} (₫)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      disabled={promoType === 'free'}
+                      value={ueSellPrice}
+                      onChange={(e) => {
+                        setUeSellPrice(e.target.value.replace(/[^\d]/g, ''));
+                        setUeError(null);
+                      }}
+                      placeholder="Nhập giá bán..."
+                      className="w-full h-10 px-3 text-sm font-mono font-semibold border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600 tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                    {promoType !== 'free' && (
+                      <p className="text-[11px] text-slate-500 mt-1 font-mono tabular-nums">
+                        Gợi ý theo giá lẻ ({formatVND(baseSellPrice)} ×{' '}
+                        {parsedConv}):{' '}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUeSellPrice(
+                              String(Math.round(baseSellPrice * parsedConv))
+                            )
+                          }
+                          className="font-semibold text-emerald-700 hover:underline"
+                        >
+                          {formatVND(Math.round(baseSellPrice * parsedConv))}
+                        </button>
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1 text-xs">
+                    <div className="flex justify-between text-slate-600">
+                      <span>Quy đổi</span>
+                      <span className="font-semibold text-slate-900">
+                        1 {ueUnitName.trim() || 'đơn vị'} ={' '}
+                        {formatNumber(parsedConv)} {baseUnitName}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-slate-600">
+                      <span>
+                        Thành tiền ({unitEditItem.qty}{' '}
+                        {ueUnitName.trim() || 'đơn vị'})
+                      </span>
+                      <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                        {formatVND(previewLineTotal)}
+                      </span>
+                    </div>
+                    {!unitEditItem.isCustom && (
+                      <div className="flex justify-between text-slate-600">
+                        <span>Trừ tồn kho</span>
+                        <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                          {formatNumber(previewBaseDeduct)} {baseUnitName}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {ueError && (
+                    <div className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                      {ueError}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setUnitEditLineKey(null)}
+                      className="px-4 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg"
+                    >
+                      Áp dụng
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          );
+        })()}
+
+      <datalist id="pos-unit-options">
+        {PRODUCT_UNITS.map((u) => (
+          <option key={u} value={u} />
+        ))}
+      </datalist>
     </div>
   );
 }

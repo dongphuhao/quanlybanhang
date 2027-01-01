@@ -18,6 +18,8 @@ import {
   CheckCircle2,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Printer,
   Receipt,
   Settings,
@@ -93,7 +95,26 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('pos');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('taphoa_sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [seeding, setSeeding] = useState(false);
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('taphoa_sidebar_collapsed', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Receipt & Report printing state
   const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);
@@ -502,18 +523,45 @@ export default function App() {
   return (
     <>
       <div className="app-shell-screen min-h-screen bg-slate-50 flex">
-        {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:flex-col w-64 bg-white border-r border-slate-200 shrink-0">
-          <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
-              <Store className="w-4 h-4" />
-            </div>
-            <span className="text-base font-bold text-slate-900 whitespace-nowrap truncate">
-              Sổ Tạp Hóa
-            </span>
+        {/* Desktop Sidebar (collapsible) */}
+        <aside
+          className={`hidden lg:flex lg:flex-col bg-white border-r border-slate-200 shrink-0 transition-[width] duration-200 ${
+            sidebarCollapsed ? 'w-[72px]' : 'w-60'
+          }`}
+        >
+          <div
+            className={`h-16 border-b border-slate-200 flex items-center ${
+              sidebarCollapsed
+                ? 'px-2 justify-center'
+                : 'px-4 justify-between gap-2'
+            }`}
+          >
+            {!sidebarCollapsed && (
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Store className="w-4 h-4" />
+                </div>
+                <span className="text-base font-bold text-slate-900 whitespace-nowrap truncate">
+                  Sổ Tạp Hóa
+                </span>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              title={sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+              aria-label={sidebarCollapsed ? 'Mở rộng menu' : 'Thu gọn menu'}
+              className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 shrink-0 transition-colors"
+            >
+              {sidebarCollapsed ? (
+                <PanelLeftOpen className="w-4 h-4" />
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
           </div>
 
-          <nav className="flex-1 p-3 space-y-1">
+          <nav className="flex-1 p-2.5 space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -522,7 +570,13 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`w-full h-11 px-3.5 rounded-lg flex items-center justify-between gap-2 text-sm font-medium transition-colors whitespace-nowrap ${
+                  title={sidebarCollapsed ? item.label : undefined}
+                  aria-label={item.label}
+                  className={`relative w-full h-11 rounded-lg flex items-center text-sm font-medium transition-colors whitespace-nowrap ${
+                    sidebarCollapsed
+                      ? 'justify-center px-0'
+                      : 'justify-between gap-2 px-3'
+                  } ${
                     active
                       ? 'bg-emerald-50 text-emerald-800 font-semibold'
                       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -534,32 +588,52 @@ export default function App() {
                         active ? 'text-emerald-600' : 'text-slate-400'
                       }`}
                     />
-                    <span className="truncate">{item.label}</span>
+                    {!sidebarCollapsed && (
+                      <span className="truncate">{item.label}</span>
+                    )}
                   </span>
-                  {item.badge !== undefined && (
+                  {!sidebarCollapsed && item.badge !== undefined && (
                     <span className="font-mono text-xs font-semibold text-amber-600 tabular-nums shrink-0">
                       {item.badge}
                     </span>
+                  )}
+                  {sidebarCollapsed && item.badge !== undefined && (
+                    <span
+                      className="w-2 h-2 rounded-full bg-amber-500 absolute top-2 right-2.5"
+                      title={`${item.badge} cảnh báo`}
+                    />
                   )}
                 </button>
               );
             })}
           </nav>
 
-          <div className="p-4 border-t border-slate-200 space-y-3">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-900 truncate">
-                {activeStore.storeName}
+          <div
+            className={`border-t border-slate-200 space-y-3 ${
+              sidebarCollapsed ? 'p-2.5' : 'p-4'
+            }`}
+          >
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-900 truncate">
+                  {activeStore.storeName}
+                </div>
+                <div className="text-xs text-slate-500 truncate">
+                  {cashierName}
+                </div>
               </div>
-              <div className="text-xs text-slate-500 truncate">{cashierName}</div>
-            </div>
+            )}
             <button
               type="button"
               onClick={() => signOutAccount()}
-              className="w-full h-9 px-3 inline-flex items-center justify-center gap-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 rounded-lg transition-colors whitespace-nowrap"
+              title={sidebarCollapsed ? 'Đăng xuất' : undefined}
+              aria-label="Đăng xuất"
+              className={`w-full h-9 inline-flex items-center justify-center gap-2 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200/70 rounded-lg transition-colors whitespace-nowrap ${
+                sidebarCollapsed ? 'px-0' : 'px-3'
+              }`}
             >
-              <LogOut className="w-3.5 h-3.5" />
-              Đăng xuất
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              {!sidebarCollapsed && <span>Đăng xuất</span>}
             </button>
           </div>
         </aside>

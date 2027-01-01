@@ -171,27 +171,36 @@ export function findProductAndUnitByBarcode(
   const target = rawCode.trim().toLowerCase();
   if (!target) return null;
 
-  // Priority 1: exact match on an extra unit barcode (e.g. mã thùng, mã vỉ)
-  for (const product of products) {
-    const units = getProductUnits(product);
-    const matchedExtra = units.find(
-      (u) => !u.isBase && u.barcode && u.barcode.toLowerCase() === target
-    );
-    if (matchedExtra) {
-      return { product, unitOption: matchedExtra };
-    }
+  const candidates = [target];
+  if (/^\d{12}$/.test(target)) {
+    candidates.push(`0${target}`);
+  } else if (/^0\d{12}$/.test(target)) {
+    candidates.push(target.slice(1));
   }
 
-  // Priority 2: exact match on primary base barcode or extraBarcodes
-  for (const product of products) {
-    const baseMatch =
-      product.barcode.trim().toLowerCase() === target ||
-      (product.extraBarcodes ?? []).some(
-        (c) => c.trim().toLowerCase() === target
-      );
-    if (baseMatch) {
+  for (const code of candidates) {
+    // Priority 1: exact match on an extra unit barcode (e.g. mã thùng, mã vỉ)
+    for (const product of products) {
       const units = getProductUnits(product);
-      return { product, unitOption: units[0] };
+      const matchedExtra = units.find(
+        (u) => !u.isBase && u.barcode && u.barcode.trim().toLowerCase() === code
+      );
+      if (matchedExtra) {
+        return { product, unitOption: matchedExtra };
+      }
+    }
+
+    // Priority 2: exact match on primary base barcode or extraBarcodes
+    for (const product of products) {
+      const baseMatch =
+        product.barcode.trim().toLowerCase() === code ||
+        (product.extraBarcodes ?? []).some(
+          (c) => c.trim().toLowerCase() === code
+        );
+      if (baseMatch) {
+        const units = getProductUnits(product);
+        return { product, unitOption: units[0] };
+      }
     }
   }
 

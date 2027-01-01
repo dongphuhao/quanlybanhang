@@ -17,7 +17,51 @@ export const PRODUCT_CATEGORIES = [
   'Gia vị & Dầu ăn',
   'Sữa & Bánh kẹo',
   'Hóa mỹ phẩm',
+  'Thuốc',
+  'Thực phẩm chức năng',
+  'Vật tư y tế',
+  'Dụng cụ y tế',
+  'Chăm sóc sức khỏe',
   'Khác',
+] as const;
+
+export const PRODUCT_UNITS = [
+  'Cái',
+  'Chiếc',
+  'Hộp',
+  'Thùng',
+  'Vỉ',
+  'Viên',
+  'Ống',
+  'Tuýp',
+  'Lọ',
+  'Hũ',
+  'Chai',
+  'Lon',
+  'Lốc',
+  'Gói',
+  'Túi',
+  'Tép',
+  'Bịch',
+  'Bao',
+  'Cuộn',
+  'Miếng',
+  'Que',
+  'Cây',
+  'Bình',
+  'Can',
+  'Bó',
+  'Bộ',
+  'Cặp',
+  'Đôi',
+  'Set',
+  'Kit',
+  'Tờ',
+  'Thẻ',
+  'Kg',
+  'Gram',
+  'Lít',
+  'Ml',
 ] as const;
 
 export interface BankOption {
@@ -59,6 +103,9 @@ export const FIELD_LIMITS = {
   CATEGORY_MAX: 60,
   UNIT_MAX: 30,
   PROMO_LABEL_MAX: 80,
+  BATCH_MAX: 40,
+  EXPIRY_MAX: 20,
+  USAGE_NOTE_MAX: 200,
   EXTRA_BARCODES_MAX: 15,
   EXTRA_UNITS_MAX: 10,
   INVOICE_CODE_MAX: 40,
@@ -110,6 +157,9 @@ export interface Product {
   promoBuyQty?: number;
   promoGiftQty?: number;
   promoLabel?: string;
+  batchNumber?: string;
+  expiryDate?: string;
+  usageNote?: string;
   stock: number;
   minStock: number;
   createdAt?: Timestamp | null;

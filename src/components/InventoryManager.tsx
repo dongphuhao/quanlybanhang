@@ -30,6 +30,7 @@ import {
   FIELD_LIMITS,
   Product,
   PRODUCT_CATEGORIES,
+  PRODUCT_UNITS,
   ProductUnitOption,
   PromoType,
   StockMovement,
@@ -46,6 +47,7 @@ import {
   formatDateTime,
   formatNumber,
   formatVND,
+  getExpiryStatus,
   normalizeSearchText,
 } from '../utils/format';
 import {
@@ -57,7 +59,7 @@ import {
   sanitizeExtraBarcodes,
   sanitizeExtraUnits,
 } from '../utils/productUnits';
-import { CameraScannerModal } from './CameraScannerModal';
+import { CameraScannerModal, unlockScannerAudio } from './CameraScannerModal';
 import {
   LabelPrintItem,
   LabelPrintModal,
@@ -74,7 +76,13 @@ interface InventoryManagerProps {
   onPrintLabels: (payload: LabelPrintPayload) => void;
 }
 
-type StockFilter = 'all' | 'in_stock' | 'low_stock' | 'out_of_stock';
+type StockFilter =
+  | 'all'
+  | 'in_stock'
+  | 'low_stock'
+  | 'out_of_stock'
+  | 'expiring_soon'
+  | 'expired';
 type InventorySubTab = 'catalog' | 'movements';
 
 export function InventoryManager({
@@ -118,6 +126,9 @@ export function InventoryManager({
   const [formPromoBuyQty, setFormPromoBuyQty] = useState('10');
   const [formPromoGiftQty, setFormPromoGiftQty] = useState('1');
   const [formPromoLabel, setFormPromoLabel] = useState('');
+  const [formBatchNumber, setFormBatchNumber] = useState('');
+  const [formExpiryDate, setFormExpiryDate] = useState('');
+  const [formUsageNote, setFormUsageNote] = useState('');
   const [formStock, setFormStock] = useState('');
   const [formMinStock, setFormMinStock] = useState('5');
   const [formError, setFormError] = useState<string | null>(null);
@@ -190,10 +201,31 @@ export function InventoryManager({
     };
   }, [products]);
 
+  const allCategories = useMemo(() => {
+    const seen = new Set<string>(['tất cả']);
+    const list: string[] = [];
+    for (const raw of [
+      ...PRODUCT_CATEGORIES,
+      ...products.map((p) => p.category ?? ''),
+    ]) {
+      const label = raw.trim();
+      if (!label) continue;
+      const key = label.toLocaleLowerCase('vi');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(label);
+    }
+    return list;
+  }, [products]);
+
   const filteredProducts = useMemo(() => {
     const q = normalizeSearchText(searchQuery);
+    const selectedCatKey = categoryFilter.trim().toLocaleLowerCase('vi');
     return products.filter((p) => {
-      if (categoryFilter !== 'Tất cả' && p.category !== categoryFilter) {
+      if (
+        categoryFilter !== 'Tất cả' &&
+        (p.category ?? '').trim().toLocaleLowerCase('vi') !== selectedCatKey
+      ) {
         return false;
       }
       if (stockFilter === 'out_of_stock' && p.stock > 0) return false;
@@ -204,6 +236,14 @@ export function InventoryManager({
         return false;
       }
       if (stockFilter === 'in_stock' && p.stock <= p.minStock) return false;
+      if (stockFilter === 'expiring_soon') {
+        const exp = getExpiryStatus(p.expiryDate);
+        if (exp.status !== 'expiring_soon') return false;
+      }
+      if (stockFilter === 'expired') {
+        const exp = getExpiryStatus(p.expiryDate);
+        if (exp.status !== 'expired') return false;
+      }
 
       if (!q) return true;
       return matchesProductSearch(p, q);
@@ -268,6 +308,9 @@ export function InventoryManager({
     setFormPromoBuyQty('10');
     setFormPromoGiftQty('1');
     setFormPromoLabel('');
+    setFormBatchNumber('');
+    setFormExpiryDate('');
+    setFormUsageNote('');
     setFormStock('0');
     setFormMinStock('5');
     setFormError(null);
@@ -293,6 +336,9 @@ export function InventoryManager({
     setFormPromoBuyQty(String(product.promoBuyQty ?? 10));
     setFormPromoGiftQty(String(product.promoGiftQty ?? 1));
     setFormPromoLabel(product.promoLabel ?? '');
+    setFormBatchNumber(product.batchNumber ?? '');
+    setFormExpiryDate(product.expiryDate ?? '');
+    setFormUsageNote(product.usageNote ?? '');
     setFormStock(String(product.stock));
     setFormMinStock(String(product.minStock));
     setFormError(null);
@@ -392,6 +438,9 @@ export function InventoryManager({
       promoType !== 'none'
         ? clampText(formPromoLabel, FIELD_LIMITS.PROMO_LABEL_MAX)
         : '';
+    const batchNumber = clampText(formBatchNumber, FIELD_LIMITS.BATCH_MAX);
+    const expiryDate = clampText(formExpiryDate, FIELD_LIMITS.EXPIRY_MAX);
+    const usageNote = clampText(formUsageNote, FIELD_LIMITS.USAGE_NOTE_MAX);
 
     const stock = clampNumber(Number(formStock) || 0, 0, 10_000_000);
     const minStock = clampNumber(Number(formMinStock) || 0, 0, 10_000_000);
@@ -422,6 +471,9 @@ export function InventoryManager({
           promoBuyQty,
           promoGiftQty,
           promoLabel,
+          batchNumber,
+          expiryDate,
+          usageNote,
           stock,
           minStock,
           updatedAt: serverTimestamp(),
@@ -463,6 +515,9 @@ export function InventoryManager({
           promoBuyQty,
           promoGiftQty,
           promoLabel,
+          batchNumber,
+          expiryDate,
+          usageNote,
           stock,
           minStock,
           createdAt: serverTimestamp(),
@@ -949,23 +1004,49 @@ export function InventoryManager({
 
           {subTab === 'catalog' && (
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[210px] flex gap-1.5">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <div className="relative flex-1 min-w-[200px] flex gap-1.5">
+                <form
+                  onSubmit={(e) => e.preventDefault()}
+                  autoComplete="off"
+                  className="relative flex-1"
+                >
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
-                    type="text"
+                    type="search"
+                    name="inventory_search_q"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    enterKeyHint="search"
                     value={searchQuery}
                     onChange={(e) => {
                       setSearchQuery(e.target.value);
                       setCatalogPage(1);
                     }}
                     placeholder="Tìm mã vạch, tên sản phẩm..."
-                    className="w-full h-10 pl-9 pr-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-600"
+                    className="w-full h-10 pl-9 pr-8 text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-emerald-600"
                   />
-                </div>
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setCatalogPage(1);
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                      aria-label="Xóa tìm kiếm"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </form>
                 <button
                   type="button"
-                  onClick={() => setCameraMode('search')}
+                  onClick={() => {
+                    unlockScannerAudio();
+                    setCameraMode('search');
+                  }}
                   title="Quét mã vạch bằng Camera"
                   className="h-10 px-3 inline-flex items-center justify-center text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg shrink-0"
                   aria-label="Quét mã bằng camera"
@@ -983,7 +1064,7 @@ export function InventoryManager({
                 className="h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
               >
                 <option value="Tất cả">Tất cả danh mục</option>
-                {PRODUCT_CATEGORIES.map((cat) => (
+                {allCategories.map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>
@@ -1002,6 +1083,8 @@ export function InventoryManager({
                 <option value="in_stock">Còn hàng</option>
                 <option value="low_stock">Sắp hết</option>
                 <option value="out_of_stock">Hết hàng</option>
+                <option value="expiring_soon">Cận hạn (≤90 ngày)</option>
+                <option value="expired">Đã hết hạn</option>
               </select>
 
               <button
@@ -1127,7 +1210,7 @@ export function InventoryManager({
                     <th className="py-3 px-3">Tên mặt hàng</th>
                     <th className="py-3 px-3">ĐVT &amp; Quy đổi</th>
                     <th className="py-3 px-3 text-right">Giá nhập lẻ</th>
-                    <th className="py-3 px-3 text-right">Giá gốc &amp; KM</th>
+                    <th className="py-3 px-3 text-right">Giá bán &amp; KM</th>
                     <th className="py-3 px-3 text-right">Giá đơn vị lớn</th>
                     <th className="py-3 px-3 text-right">Tồn kho</th>
                     <th className="py-3 px-3">Trạng thái</th>
@@ -1199,6 +1282,36 @@ export function InventoryManager({
                               </span>
                             )}
                           </div>
+                          {(p.batchNumber || p.expiryDate || p.usageNote) && (() => {
+                            const exp = getExpiryStatus(p.expiryDate);
+                            return (
+                              <div className="text-[11px] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                {p.batchNumber && (
+                                  <span className="font-mono text-slate-500">
+                                    Lô: {p.batchNumber}
+                                  </span>
+                                )}
+                                {exp.status !== 'none' && (
+                                  <span
+                                    className={`font-medium ${
+                                      exp.status === 'expired'
+                                        ? 'text-rose-700'
+                                        : exp.status === 'expiring_soon'
+                                        ? 'text-amber-700'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {exp.label}
+                                  </span>
+                                )}
+                                {p.usageNote && (
+                                  <span className="text-slate-500 truncate max-w-[260px]">
+                                    {p.usageNote}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
                           <div>{p.unit}</div>
@@ -1489,7 +1602,10 @@ export function InventoryManager({
                     />
                     <button
                       type="button"
-                      onClick={() => setCameraMode('form')}
+                      onClick={() => {
+                        unlockScannerAudio();
+                        setCameraMode('form');
+                      }}
                       title="Quét mã vạch sản phẩm bằng Camera"
                       className="h-10 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg inline-flex items-center justify-center shrink-0"
                     >
@@ -1506,7 +1622,7 @@ export function InventoryManager({
                     onChange={(e) => setFormCategory(e.target.value)}
                     className="w-full h-10 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
                   >
-                    {PRODUCT_CATEGORIES.map((cat) => (
+                    {allCategories.map((cat) => (
                       <option key={cat} value={cat}>
                         {cat}
                       </option>
@@ -1551,12 +1667,18 @@ export function InventoryManager({
                   <input
                     type="text"
                     required
+                    list="inventory-unit-options"
                     maxLength={FIELD_LIMITS.UNIT_MAX}
                     value={formUnit}
                     onChange={(e) => setFormUnit(e.target.value)}
-                    placeholder="Hộp, Gói, Lon"
+                    placeholder="Hộp, Vỉ, Viên, Gói..."
                     className="w-full h-10 px-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
                   />
+                  <datalist id="inventory-unit-options">
+                    {PRODUCT_UNITS.map((u) => (
+                      <option key={u} value={u} />
+                    ))}
+                  </datalist>
                 </div>
               </div>
 
@@ -1577,7 +1699,7 @@ export function InventoryManager({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Giá gốc / Niêm yết (₫)
+                    Giá bán (₫)
                   </label>
                   <input
                     type="number"
@@ -1689,7 +1811,10 @@ export function InventoryManager({
                               />
                               <button
                                 type="button"
-                                onClick={() => setCameraMode(`unit:${idx}`)}
+                                onClick={() => {
+                                  unlockScannerAudio();
+                                  setCameraMode(`unit:${idx}`);
+                                }}
                                 title={`Quét mã ${row.unit || 'đơn vị'}`}
                                 className="h-9 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg shrink-0"
                               >
@@ -1705,6 +1830,7 @@ export function InventoryManager({
                             <input
                               type="text"
                               required
+                              list="inventory-unit-options"
                               maxLength={FIELD_LIMITS.UNIT_MAX}
                               value={row.unit}
                               onChange={(e) =>
@@ -1920,6 +2046,57 @@ export function InventoryManager({
                     </p>
                   </div>
                 )}
+              </div>
+
+              {/* Optional Pharmacy / Supplement / Medical Supply Info */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                <div>
+                  <div className="text-xs font-semibold text-slate-800">
+                    Thông tin Thuốc / Thực phẩm chức năng / Vật tư y tế (tùy chọn)
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Theo dõi số lô, hạn sử dụng (hệ thống tự cảnh báo cận hạn ≤ 90 ngày) và ghi chú cách dùng / hoạt chất.
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Số lô sản xuất
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={FIELD_LIMITS.BATCH_MAX}
+                      value={formBatchNumber}
+                      onChange={(e) => setFormBatchNumber(e.target.value)}
+                      placeholder="VD: LO240501"
+                      className="w-full h-9 px-3 font-mono text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Hạn sử dụng (HSD)
+                    </label>
+                    <input
+                      type="date"
+                      value={formExpiryDate}
+                      onChange={(e) => setFormExpiryDate(e.target.value)}
+                      className="w-full h-9 px-3 font-mono text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Hoạt chất / Hướng dẫn dùng / Bảo quản
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={FIELD_LIMITS.USAGE_NOTE_MAX}
+                    value={formUsageNote}
+                    onChange={(e) => setFormUsageNote(e.target.value)}
+                    placeholder="VD: Acetylcysteine 200mg · Uống sau ăn, bảo quản nơi khô ráo"
+                    className="w-full h-9 px-3 text-sm bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+                  />
+                </div>
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
@@ -2454,6 +2631,7 @@ export function InventoryManager({
             }
           } else {
             setSearchQuery(code);
+            setCatalogPage(1);
           }
           setCameraMode(null);
         }}

@@ -69,6 +69,7 @@ service cloud.firestore {
           'packUnit', 'unitsPerPack', 'packSellPrice',
           'extraBarcodes', 'extraUnits',
           'promoType', 'promoPrice', 'promoBuyQty', 'promoGiftQty', 'promoLabel',
+          'batchNumber', 'expiryDate', 'usageNote',
           'costPrice', 'sellPrice', 'stock', 'minStock', 'createdAt', 'updatedAt'
         ])
         && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
@@ -106,6 +107,9 @@ service cloud.firestore {
         && (!('promoBuyQty' in data) || (data.promoBuyQty is number && data.promoBuyQty >= 1 && data.promoBuyQty <= 10000))
         && (!('promoGiftQty' in data) || (data.promoGiftQty is number && data.promoGiftQty >= 0 && data.promoGiftQty <= 10000))
         && (!('promoLabel' in data) || (data.promoLabel is string && data.promoLabel.size() <= 80))
+        && (!('batchNumber' in data) || (data.batchNumber is string && data.batchNumber.size() <= 40))
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 20))
+        && (!('usageNote' in data) || (data.usageNote is string && data.usageNote.size() <= 200))
         && data.costPrice is number && data.costPrice >= 0 && data.costPrice <= 1000000000
         && data.sellPrice is number && data.sellPrice >= 0 && data.sellPrice <= 1000000000
         && data.stock is number && data.stock >= 0 && data.stock <= 10000000
@@ -223,6 +227,7 @@ service cloud.firestore {
               'packUnit', 'unitsPerPack', 'packSellPrice',
               'extraBarcodes', 'extraUnits',
               'promoType', 'promoPrice', 'promoBuyQty', 'promoGiftQty', 'promoLabel',
+              'batchNumber', 'expiryDate', 'usageNote',
               'costPrice', 'sellPrice', 'stock', 'minStock', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])

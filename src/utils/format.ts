@@ -63,3 +63,50 @@ export function normalizeSearchText(value: string): string {
     .replace(/đ/g, 'd')
     .trim();
 }
+
+export type ExpiryStatus = 'none' | 'ok' | 'expiring_soon' | 'expired';
+
+export function formatExpiryDate(expiryDate?: string): string {
+  const raw = (expiryDate ?? '').trim();
+  if (!raw) return '';
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return raw;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+export function getExpiryStatus(
+  expiryDate?: string
+): { status: ExpiryStatus; daysLeft: number | null; label: string } {
+  const raw = (expiryDate ?? '').trim();
+  if (!raw) return { status: 'none', daysLeft: null, label: '' };
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return { status: 'ok', daysLeft: null, label: raw };
+  const exp = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(exp.getTime())) {
+    return { status: 'ok', daysLeft: null, label: raw };
+  }
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round(
+    (exp.getTime() - today.getTime()) / (24 * 60 * 60 * 1000)
+  );
+  const formatted = `${m[3]}/${m[2]}/${m[1]}`;
+  if (diffDays < 0) {
+    return {
+      status: 'expired',
+      daysLeft: diffDays,
+      label: `Hết hạn (${formatted})`,
+    };
+  }
+  if (diffDays <= 90) {
+    return {
+      status: 'expiring_soon',
+      daysLeft: diffDays,
+      label:
+        diffDays === 0
+          ? `Hết hạn hôm nay (${formatted})`
+          : `Cận hạn ${diffDays} ngày (${formatted})`,
+    };
+  }
+  return { status: 'ok', daysLeft: diffDays, label: `HSD ${formatted}` };
+}
